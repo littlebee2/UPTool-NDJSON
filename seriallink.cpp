@@ -202,7 +202,7 @@ void SerialLink::onReadyRead()
             m_line.clear();
             m_overflow = false;
         } else if (ch != '\r') {
-            if (m_line.size() < 511) m_line.append(ch);
+            if (m_line.size() < 2047) m_line.append(ch);
             else m_overflow = true;   /* 超长行作废 */
         }
     }

@@ -1,0 +1,26 @@
+{
+  "files.encoding": "utf8",
+  "files.eol": "\r\n",
+  "C_Cpp.default.cppStandard": "c++11",
+  "C_Cpp.default.compilerPath": "E:/QT/Qt5.14.2/Tools/mingw730_64/bin/g++.exe",
+  "C_Cpp.default.includePath": [
+    "${workspaceFolder}",
+    "E:/QT/Qt5.14.2/5.14.2/mingw73_64/include",
+    "E:/QT/Qt5.14.2/5.14.2/mingw73_64/include/QtCore",
+    "E:/QT/Qt5.14.2/5.14.2/mingw73_64/include/QtGui",
+    "E:/QT/Qt5.14.2/5.14.2/mingw73_64/include/QtWidgets",
+    "E:/QT/Qt5.14.2/5.14.2/mingw73_64/include/QtSerialPort"
+  ],
+  "cmake.configureOnOpen": false,
+  "cmake.generator": "Ninja",
+  "cmake.cmakePath": "C:/Program Files/CMake/bin/cmake.exe",
+  "cmake.configureSettings": {
+    "CMAKE_MAKE_PROGRAM": "ninja",
+    "CMAKE_CXX_COMPILER": "E:/QT/Qt5.14.2/Tools/mingw730_64/bin/g++.exe",
+    "CMAKE_PREFIX_PATH": "E:/QT/Qt5.14.2/5.14.2/mingw73_64"
+  },
+  "cmake.buildDirectory": "${workspaceFolder}/build",
+  "search.exclude": {
+    "build": true
+  }
+}

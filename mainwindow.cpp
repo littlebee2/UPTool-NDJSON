@@ -50,7 +50,7 @@ void MainWindow::buildUi()
     m_stack = new QStackedWidget(center);
     m_serialMod  = new SerialModule(m_link, m_stack);
     m_si3933Mod  = new Si3933Module(m_link, m_stack);
-    m_cmt2300Mod = new Cmt2300Module(m_stack);
+    m_cmt2300Mod = new Cmt2300Module(m_link, m_stack);
     m_stack->addWidget(m_serialMod);
     m_stack->addWidget(m_si3933Mod);
     m_stack->addWidget(m_cmt2300Mod);

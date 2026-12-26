@@ -1,0 +1,25 @@
+{
+  "configurations": [
+    {
+      "name": "Qt5.14.2 MinGW73_64",
+      "compilerPath": "E:/QT/Qt5.14.2/Tools/mingw730_64/bin/g++.exe",
+      "includePath": [
+        "${workspaceFolder}",
+        "E:/QT/Qt5.14.2/5.14.2/mingw73_64/include",
+        "E:/QT/Qt5.14.2/5.14.2/mingw73_64/include/QtCore",
+        "E:/QT/Qt5.14.2/5.14.2/mingw73_64/include/QtGui",
+        "E:/QT/Qt5.14.2/5.14.2/mingw73_64/include/QtWidgets",
+        "E:/QT/Qt5.14.2/5.14.2/mingw73_64/include/QtSerialPort",
+        "E:/QT/Qt5.14.2/Tools/mingw730_64/include",
+        "E:/QT/Qt5.14.2/Tools/mingw730_64/lib/gcc/x86_64-w64-mingw32/7.3.0/include",
+        "E:/QT/Qt5.14.2/Tools/mingw730_64/lib/gcc/x86_64-w64-mingw32/7.3.0/include/c++",
+        "E:/QT/Qt5.14.2/Tools/mingw730_64/x86_64-w64-mingw32/include"
+      ],
+      "defines": ["QT_WIDGETS_LIB", "QT_SERIALPORT_LIB", "UNICODE", "_UNICODE"],
+      "cStandard": "c11",
+      "cppStandard": "c++11",
+      "intelliSenseMode": "gcc-x64"
+    }
+  ],
+  "version": 4
+}
