@@ -32,6 +32,7 @@ private slots:
     void onApplyDwell();
     void onApplySelected();
     void onChannelChanged(int idx);
+    void onWatch();
     void onClearResults();
     void onEvFrame(const QJsonObject &obj);
 
@@ -53,6 +54,7 @@ private:
     QSpinBox     *m_thrSpin;
     QSpinBox     *m_roundsSpin;
     QSpinBox     *m_dwellSpin;
+    QComboBox    *m_watchBand[3];                /* 三通道守望各自候选频段 */
     QLabel       *m_state;
     QTextEdit    *m_info;
     QMap<QString, QJsonObject> m_hits;           /* 扫描命中过的频段（ev=rf, mod!=NONE） */
