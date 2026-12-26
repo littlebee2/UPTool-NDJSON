@@ -33,18 +33,14 @@ static const int CMT_MAX_DWELL_MS     = 5000;
 static const QColor CMT_HIT_BG("#FFF7CC");
 static const QColor CMT_WINNER_BG("#FFE9A0");
 
-/* 由命中帧取波特率：固件 baud 优先，缺失时用脉宽中位数估算 NRZ 码元速率。
- * estimated=true 表示是估算值（显示时加 ≈ 前缀）。 */
-static int cmtBaudOf(const QJsonObject &o, bool *estimated)
+/* 波特率完全由上位机计算：固件不上传 baud，只上报 DOUT 脉宽中位数 width
+ * 及 edges/jitter 等原始观测量。这里按 NRZ 口径估算码元速率 1e6/width，
+ * 界面统一显示 ≈ 前缀；edges<2 说明没有有效码流，返回 0。 */
+static int cmtBaudOf(const QJsonObject &o)
 {
-    int baud = o.value("baud").toInt();
-    if (estimated) *estimated = false;
-    if (baud > 0) return baud;
     int w = o.value("width").toInt();
-    if (w > 0 && o.value("edges").toInt() >= 2) {
-        if (estimated) *estimated = true;
+    if (w > 0 && o.value("edges").toInt() >= 2)
         return static_cast<int>(1000000LL / w);
-    }
     return 0;
 }
 
@@ -75,7 +71,7 @@ void Cmt2300Module::buildUi()
     m_bandTable->setHorizontalHeaderLabels(QStringList()
         << QString::fromUtf8("idx") << QString::fromUtf8("频段")
         << QString::fromUtf8("基准 MHz") << QString::fromUtf8("扫描范围")
-        << QString::fromUtf8("解调 Bank") << QString::fromUtf8("波特率"));
+        << QString::fromUtf8("解调 Bank") << QString::fromUtf8("波特率(估算)"));
     m_bandTable->horizontalHeader()->setStretchLastSection(true);
     m_bandTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_bandTable->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -172,7 +168,7 @@ void Cmt2300Module::buildUi()
         << QString::fromUtf8("频段") << QString::fromUtf8("频点 MHz")
         << QString::fromUtf8("RSSI dBm") << QString::fromUtf8("起伏 dB")
         << QString::fromUtf8("调制") << QString::fromUtf8("试解调")
-        << QString::fromUtf8("波特率") << QString::fromUtf8("脉宽 us")
+        << QString::fromUtf8("波特率(估算)") << QString::fromUtf8("脉宽 us")
         << QString::fromUtf8("抖动 %") << QString::fromUtf8("边沿")
         << QString::fromUtf8("细分 FH") << QString::fromUtf8("双峰 dB")
         << QString::fromUtf8("置信度"));
@@ -204,7 +200,9 @@ void Cmt2300Module::buildUi()
         "调制判别(分级取证): ① RSSI 双峰(gap≥6dB、两簇紧致) -> OOK 强证据；② 同频点 ASK/FSK 双 bank\n"
         "        对照，哪套解出稳定码流判哪种；③ 恒包络(span<4dB)+稳定码流判 FSK；④ 大 span/bank 名为弱证据。\n"
         "        「双峰 dB」「置信度」列显示 gap 与 conf(依据 why)；DOUT 脉宽/波特率不能区分 OOK 与 FSK。\n"
-        "命中频段表: 只列扫描命中过的频段，新增「波特率」列(固件实测，缺失时用脉宽估算显示≈N)；\n"
+        "波特率: 固件不上传 baud，只上报 DOUT 脉宽中位数；上位机按 1e6/width_us 估算 NRZ 码元速率,\n"
+        "        命中频段表与检测结果表的「波特率(估算)」列统一显示 ≈N，改估算口径无需重烧固件。\n"
+        "命中频段表: 只列扫描命中过的频段，新增「波特率(估算)」列；\n"
         "        命中行浅黄高亮；无命中记录时显示全部可用频段，供手动选频扫描。\n"
         "        检测结果表中命中行同样浅黄，交叉确认 winner 行加深黄色；波特率列加粗便于核对。\n"
         "三通道守望(仅自动分组): 由「全扫→自动分组守望」把命中频点自动分给 3 路，三路同时驻留 RX\n"
@@ -341,21 +339,17 @@ void Cmt2300Module::onRefreshBands()
         bi->setForeground(QBrush(ready ? QColor("#16803a") : QColor("#c0392b")));
         m_bandTable->setItem(row, 4, bi);
 
-        /* 命中频段的波特率：优先固件实测 baud，缺失时由脉宽中位数估算 */
-        bool est = false;
-        int baud = hasHits ? cmtBaudOf(hit, &est) : 0;
+        /* 命中频段的波特率：固件只给脉宽，由上位机估算 */
+        int baud = hasHits ? cmtBaudOf(hit) : 0;
         QTableWidgetItem *baudItem = new QTableWidgetItem(
-            baud > 0 ? QString::fromUtf8("%1%2")
-                           .arg(est ? QString::fromUtf8("≈") : QString())
-                           .arg(baud)
+            baud > 0 ? QString::fromUtf8("≈%1").arg(baud)
                      : QString::fromUtf8("-"));
         if (baud > 0) {
             QFont f = baudItem->font();
             f.setBold(true);
             baudItem->setFont(f);
-            baudItem->setToolTip(est
-                ? QString::fromUtf8("由 DOUT 脉宽中位数估算的 NRZ 码元速率 (1e6/width_us)")
-                : QString::fromUtf8("固件实测波特率 (DOUT 边沿统计)"));
+            baudItem->setToolTip(QString::fromUtf8(
+                "由固件上报的 DOUT 脉宽中位数估算的 NRZ 码元速率 (1e6/width_us)；固件不上报波特率"));
         }
         m_bandTable->setItem(row, 5, baudItem);
 
@@ -691,8 +685,7 @@ void Cmt2300Module::addResultRow(const QJsonObject &o)
     int     span  = o.value("span").toInt();
     QString mod   = o.value("mod").toString();
     QString bank  = o.value("bank").toString();
-    bool    baudEst = false;
-    int     baud  = cmtBaudOf(o, &baudEst);   /* 命中频段波特率：实测优先，脉宽估算兜底 */
+    int     baud  = cmtBaudOf(o);   /* 固件只给脉宽，波特率由上位机估算 */
     int     width = o.value("width").toInt();
     int     jit   = o.value("jitter").toInt();
     int     edges = o.value("edges").toInt();
@@ -707,17 +700,14 @@ void Cmt2300Module::addResultRow(const QJsonObject &o)
     m_resultTable->setItem(row, 4, new QTableWidgetItem(mod));
     m_resultTable->setItem(row, 5, new QTableWidgetItem(bank.isEmpty() ? QString::fromUtf8("-") : bank));
     QTableWidgetItem *baudItem = new QTableWidgetItem(
-        baud > 0 ? QString::fromUtf8("%1%2")
-                       .arg(baudEst ? QString::fromUtf8("≈") : QString())
-                       .arg(baud)
+        baud > 0 ? QString::fromUtf8("≈%1").arg(baud)
                  : QString::fromUtf8("-"));
     if (baud > 0) {
         QFont f = baudItem->font();
         f.setBold(true);
         baudItem->setFont(f);
-        baudItem->setToolTip(baudEst
-            ? QString::fromUtf8("由 DOUT 脉宽中位数估算的 NRZ 码元速率 (1e6/width_us)")
-            : QString::fromUtf8("固件实测波特率 (DOUT 边沿统计)"));
+        baudItem->setToolTip(QString::fromUtf8(
+            "由固件上报的 DOUT 脉宽中位数估算的 NRZ 码元速率 (1e6/width_us)；固件不上报波特率"));
     }
     m_resultTable->setItem(row, 6, baudItem);
     m_resultTable->setItem(row, 7, new QTableWidgetItem(width > 0 ? QString::number(width) : QString::fromUtf8("-")));
