@@ -29,22 +29,25 @@ private slots:
     void onRefineSelected();
     void onReadRssi();
     void onApplyThr();
-    void onApplyDwell();
     void onApplySelected();
     void onChannelChanged(int idx);
-    void onWatch();
+    void onAutoGroupWatch();                     /* 全扫 -> 自动挑相邻频点分组 -> 逐组守望 */
     void onClearResults();
     void onEvFrame(const QJsonObject &obj);
 
 private:
     void buildUi();
     bool ensureConnected();
+    void applyCommonParams(QJsonObject &req) const;   /* 每个命令随请求下发上位机门限/驻留(默认 200ms) */
     void showResult(const QJsonObject &r, const QString &action);
     void addResultRow(const QJsonObject &o);
     void appendStatus(const QString &text);
     int  currentChannel() const;                 /* 当前通道号 0..chnum-1 */
     int  selectedBandIdx() const;                /* 选中行的频段 idx，无选中返回 -1 */
     void applySelectedBand();                    /* 选中命中频段 -> 配置到当前通道 */
+    int  buildAutoWatchGroups();                 /* 命中按频率聚簇，每簇滑窗3元组生成守望分组 */
+    void sendWatchGroup(int pos);                /* 下发第 pos 组三通道守望 */
+    void finishAutoWatch();                      /* 汇总并结束自动分组守望 */
 
     SerialLink   *m_link;
     QTableWidget *m_bandTable;
@@ -54,10 +57,16 @@ private:
     QSpinBox     *m_thrSpin;
     QSpinBox     *m_roundsSpin;
     QSpinBox     *m_dwellSpin;
-    QComboBox    *m_watchBand[3];                /* 三通道守望各自候选频段 */
     QLabel       *m_state;
     QTextEdit    *m_info;
     QMap<QString, QJsonObject> m_hits;           /* 扫描命中过的频段（ev=rf, mod!=NONE） */
+    QMap<QString, QJsonObject> m_bandInfo;       /* 频段名 -> {idx, base, ready, modes} */
+    QList< QList<int> > m_watchGroups;           /* 自动分组守望队列，每组 <=3 个 band idx */
+    int          m_watchGroupPos;                /* 当前正在守望的组序号 */
+    bool         m_autoWatchPending;             /* 已下发全扫，等 rf_done 后再分组 */
+    bool         m_autoWatchRunning;             /* 自动分组守望进行中 */
+    QString      m_lastWatchSummary;             /* 最近一组 rf_watch_done 的摘要 */
+    QStringList  m_autoWatchSummary;             /* 各组守望结论汇总 */
 };
 
 #endif // CMT2300MODULE_H
