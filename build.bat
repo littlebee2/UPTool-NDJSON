@@ -1,8 +1,9 @@
 @echo off
 chcp 65001 >nul
 setlocal
-set QT=E:\QT\Qt5.14.2\5.14.2\mingw73_64
-set MINGW=E:\QT\Qt5.14.2\Tools\mingw730_64\bin
+rem Qt/MinGW 已从 E: 迁到 D:，如换机器请改这两行
+set QT=D:\QT\Qt5.14.2\5.14.2\mingw73_64
+set MINGW=D:\QT\Qt5.14.2\Tools\mingw730_64\bin
 set PATH=%QT%\bin;%MINGW%;%PATH%
 
 cd /d "%~dp0"
