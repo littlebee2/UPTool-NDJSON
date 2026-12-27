@@ -5,6 +5,7 @@
 #include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QGroupBox>
 #include <QFont>
 #include <QHBoxLayout>
@@ -15,6 +16,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTime>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTextEdit>
@@ -49,7 +51,11 @@ static int cmtBaudOf(const QJsonObject &o)
 
 Cmt2300Module::Cmt2300Module(SerialLink *link, QWidget *parent)
     : QWidget(parent), m_link(link),
-      m_loopScan(false), m_scanRunning(false)
+      m_loopScan(false), m_scanRunning(false),
+      m_freqSpin(nullptr), m_freqState(nullptr), m_configuredFreqKhz(0),
+      m_baudStartBtn(nullptr), m_baudStopBtn(nullptr),
+      m_baudModeCombo(nullptr), m_baudState(nullptr), m_baudValue(nullptr),
+      m_baudTable(nullptr), m_baudLog(nullptr)
 {
     buildUi();
     connect(m_link, &SerialLink::evFrame, this, &Cmt2300Module::onEvFrame);
@@ -189,6 +195,91 @@ void Cmt2300Module::buildUi()
     rv->addLayout(rh);
     root->addWidget(resBox);
 
+    /* ---- 独立功能：Manchester 波形波特率识别（未合并进上方扫描流程） ---- */
+    QGroupBox *baudBox = new QGroupBox(QString::fromUtf8(
+        " 曼彻斯特波特率识别（独立功能，未合并到扫描） "), this);
+    QVBoxLayout *bv2 = new QVBoxLayout(baudBox);
+
+    /* 频率配置行（上位机直接指定频率 -> 固件选最近 RFPDK bank + 2.5kHz 微调并驻留 RX） */
+    QHBoxLayout *f2h = new QHBoxLayout();
+    f2h->addWidget(new QLabel(QString::fromUtf8("配置频率"), baudBox));
+    m_freqSpin = new QDoubleSpinBox(baudBox);
+    m_freqSpin->setRange(300.000, 950.000);
+    m_freqSpin->setDecimals(3);
+    m_freqSpin->setSingleStep(0.010);
+    m_freqSpin->setValue(433.920);
+    m_freqSpin->setSuffix(QString::fromUtf8(" MHz"));
+    m_freqSpin->setToolTip(QString::fromUtf8(
+        "输入目标频率(MHz)，固件自动匹配最接近的 RFPDK bank 并用 FH_CHANNEL 2.5kHz 步进微调"));
+    QPushButton *applyFreqBtn = new QPushButton(QString::fromUtf8("配置频率到通道"), baudBox);
+    applyFreqBtn->setToolTip(QString::fromUtf8("下发 cmt_freq，成功驻留 RX 后即可直接测波特率"));
+    connect(applyFreqBtn, &QPushButton::clicked, this, &Cmt2300Module::onApplyFreq);
+    connect(m_freqSpin, SIGNAL(returnPressed()), this, SLOT(onApplyFreq()));
+    f2h->addWidget(m_freqSpin);
+    f2h->addWidget(applyFreqBtn);
+    f2h->addSpacing(8);
+    m_freqState = new QLabel(QString::fromUtf8("未配置"), baudBox);
+    m_freqState->setStyleSheet("color:#666666;");
+    f2h->addWidget(m_freqState, 1);
+    bv2->addLayout(f2h);
+
+    QHBoxLayout *b2h = new QHBoxLayout();
+    m_baudStartBtn = new QPushButton(QString::fromUtf8("开始找波特率"), baudBox);
+    m_baudStartBtn->setToolTip(QString::fromUtf8(
+        "打开后请一直按遥控按键；固件独立采 DOUT 波形按曼彻斯特双簇特征反推波特率"));
+    m_baudStopBtn = new QPushButton(QString::fromUtf8("停止识别"), baudBox);
+    m_baudStopBtn->setEnabled(false);
+    m_baudModeCombo = new QComboBox(baudBox);
+    m_baudModeCombo->addItem(QString::fromUtf8("自动 4 组常见频率找频"), -1);
+    m_baudModeCombo->addItem(QString::fromUtf8("当前通道驻留（不换频）"), -2);
+    m_baudModeCombo->addItem(QString::fromUtf8("按上方配置频率直接检测"), -3);
+    m_baudModeCombo->addItem(QString::fromUtf8("指定 433.920M"), 8);
+    m_baudModeCombo->addItem(QString::fromUtf8("指定 433.660M"), 6);
+    m_baudModeCombo->addItem(QString::fromUtf8("指定 434.200M"), 11);
+    m_baudModeCombo->addItem(QString::fromUtf8("指定 315.000M"), 0);
+    connect(m_baudStartBtn, &QPushButton::clicked, this, &Cmt2300Module::onBaudStart);
+    connect(m_baudStopBtn, &QPushButton::clicked, this, &Cmt2300Module::onBaudStop);
+    b2h->addWidget(m_baudStartBtn);
+    b2h->addWidget(m_baudStopBtn);
+    b2h->addWidget(m_baudModeCombo);
+    b2h->addSpacing(8);
+    m_baudState = new QLabel(QString::fromUtf8("未开启"), baudBox);
+    m_baudState->setStyleSheet("color:#666666;");
+    b2h->addWidget(m_baudState, 1);
+    bv2->addLayout(b2h);
+
+    m_baudValue = new QLabel(QString::fromUtf8("识别结果：—"), baudBox);
+    QFont bfont = m_baudValue->font();
+    bfont.setPointSize(bfont.pointSize() + 3);
+    bfont.setBold(true);
+    m_baudValue->setFont(bfont);
+    m_baudValue->setStyleSheet("color:#c0392b;");
+    bv2->addWidget(m_baudValue);
+
+    m_baudTable = new QTableWidget(0, 11, baudBox);
+    m_baudTable->setHorizontalHeaderLabels(QStringList()
+        << QString::fromUtf8("时间") << QString::fromUtf8("频段")
+        << QString::fromUtf8("频点 MHz") << QString::fromUtf8("RSSI dBm")
+        << QString::fromUtf8("波特率 bps") << QString::fromUtf8("标准 bps")
+        << QString::fromUtf8("位宽 us") << QString::fromUtf8("半位宽 us")
+        << QString::fromUtf8("边沿") << QString::fromUtf8("内点 %")
+        << QString::fromUtf8("置信 %"));
+    m_baudTable->horizontalHeader()->setStretchLastSection(true);
+    m_baudTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_baudTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_baudTable->setMaximumHeight(160);
+    bv2->addWidget(m_baudTable);
+
+    m_baudLog = new QTextEdit(baudBox);
+    m_baudLog->setReadOnly(true);
+    m_baudLog->setFont(QFont("Consolas", 9));
+    m_baudLog->setMaximumHeight(90);
+    m_baudLog->setPlainText(QString::fromUtf8(
+        "独立 Manchester 波特率识别：波形相邻边沿间隔只落在 T/2 与 T 两个簇，"
+        "baud = 1e6 / T；连续 2 次一致才认定。打开后请一直按按键。"));
+    bv2->addWidget(m_baudLog);
+    root->addWidget(baudBox);
+
     /* ---- 说明 / 应答详情 ---- */
     QGroupBox *infoBox = new QGroupBox(QString::fromUtf8(" 应答 / 说明 "), this);
     QVBoxLayout *iv = new QVBoxLayout(infoBox);
@@ -210,6 +301,10 @@ void Cmt2300Module::buildUi()
         "结果表：同频(2.5kHz)只保留 RSSI 更强的一条，最多 300 行。\n"
         "DOUT 三通道守望已删除；DOUT 码流分析保留，仅用于锁定后上报脉宽/波特率等观测值。\n"
         "通道：1~3 路可切换；选中命中频段后点「配置选中频段到通道」会写入 6-bank 并驻留 RX。\n"
+        "独立波特率识别：下方「开始找波特率」是独立功能（未合并到扫描），打开后请持续按按键，\n"
+        "                固件按曼彻斯特波形 T/2 与 T 双簇反推码元速率，连续 2 次一致才认定。\n"
+        "频率配置：输入 MHz 并点「配置频率到通道」(cmt_freq)，固件自动选最近 RFPDK bank +\n"
+        "          FH_CHANNEL 2.5kHz 微调并驻留 RX；选「按上方配置频率直接检测」可一步测波特率。\n"
         "提示: 射频前端滤波/匹配需覆盖目标频段，近距离影响较小。完整收发日志见「串口配置」模块。"));
     iv->addWidget(m_info);
     root->addWidget(infoBox);
@@ -527,6 +622,98 @@ void Cmt2300Module::onClearResults()
     m_info->append(QString::fromUtf8("已清空检测结果与命中记录"));
 }
 
+bool Cmt2300Module::configureFreq(const QString &action)
+{
+    QJsonObject req;
+    req.insert("cmd", "cmt_freq");
+    req.insert("ch", currentChannel());
+    req.insert("freq_khz", static_cast<int>(m_freqSpin->value() * 1000.0 + 0.5));
+    QJsonObject r = m_link->request(req, 2000);
+    showResult(r, action);
+    if (r.value("ok").toBool()) {
+        int actual = r.value("freq_khz").toInt();
+        int diff = r.value("diff_khz").toInt();
+        m_configuredFreqKhz = actual;
+        m_freqState->setText(QString::fromUtf8(
+            "实际 %1 MHz · %2 · CHNL %3 · %4（偏差 %5 kHz）")
+            .arg(actual / 1000.0, 0, 'f', 3)
+            .arg(r.value("name").toString())
+            .arg(r.value("chnl").toInt())
+            .arg(r.value("mod").toString())
+            .arg(diff >= 0 ? QString("+%1").arg(diff) : QString::number(diff)));
+        m_freqState->setStyleSheet("color:#16803a;");
+        appendStatus(QString::fromUtf8("频率已配置到通道 %1：%2 MHz（%3，偏差 %4 kHz）")
+            .arg(currentChannel() + 1)
+            .arg(actual / 1000.0, 0, 'f', 3)
+            .arg(r.value("name").toString())
+            .arg(diff));
+        return true;
+    }
+    m_freqState->setText(QString::fromUtf8("配置失败：%1").arg(r.value("err").toString()));
+    m_freqState->setStyleSheet("color:#c0392b;");
+    appendStatus(QString::fromUtf8("配置频率失败：%1（扫描/识别进行中或超出可配置范围）")
+        .arg(r.value("err").toString()));
+    return false;
+}
+
+void Cmt2300Module::onApplyFreq()
+{
+    if (!ensureConnected()) return;
+    configureFreq(QString::fromUtf8("cmt_freq"));
+}
+
+void Cmt2300Module::onBaudStart()
+{
+    if (!ensureConnected()) return;
+    int mode = m_baudModeCombo->currentData().toInt();
+    /* mode=-3：先按上方输入频率配置到当前通道，再用驻留模式采波形 */
+    if (mode == -3) {
+        if (!configureFreq(QString::fromUtf8("cmt_freq(baud)"))) {
+            m_baudState->setText(QString::fromUtf8("频率配置失败，未启动识别"));
+            return;
+        }
+        mode = -2;
+    }
+    QJsonObject req;
+    req.insert("cmd", "cmt_baud");
+    req.insert("on", 1);
+    req.insert("ch", currentChannel());
+    req.insert("band", mode);
+    req.insert("thr", m_thrSpin->value());
+    req.insert("group_ms", m_dwellSpin->value());
+    QJsonObject r = m_link->request(req, 2000);
+    showResult(r, QString::fromUtf8("cmt_baud(on=1)"));
+    if (r.value("ok").toBool()) {
+        m_baudStartBtn->setEnabled(false);
+        m_baudStopBtn->setEnabled(true);
+        m_baudState->setText(QString::fromUtf8("识别中 · 请一直按按键 ..."));
+        m_baudLog->append(QString::fromUtf8("[开启] %1%2")
+            .arg(m_baudModeCombo->currentText())
+            .arg(mode == -2 && m_configuredFreqKhz > 0
+                 ? QString::fromUtf8(" · 已配置 %1 MHz")
+                   .arg(m_configuredFreqKhz / 1000.0, 0, 'f', 3)
+                 : QString()));
+    } else if (r.value("err").toString() == "busy") {
+        m_baudState->setText(QString::fromUtf8("忙：请先停止正在进行的扫描/识别"));
+    } else {
+        m_baudState->setText(QString::fromUtf8("启动失败：%1")
+            .arg(r.value("err").toString()));
+    }
+}
+
+void Cmt2300Module::onBaudStop()
+{
+    if (!ensureConnected()) return;
+    QJsonObject req;
+    req.insert("cmd", "cmt_baud");
+    req.insert("on", 0);
+    QJsonObject r = m_link->request(req, 2000);
+    showResult(r, QString::fromUtf8("cmt_baud(on=0)"));
+    m_baudStartBtn->setEnabled(true);
+    m_baudStopBtn->setEnabled(false);
+    m_baudState->setText(QString::fromUtf8("已请求停止识别"));
+}
+
 /* 找同频行：容差 2.5kHz */
 int Cmt2300Module::findRowByFreq(double freqHz) const
 {
@@ -633,6 +820,88 @@ void Cmt2300Module::addResultRow(const QJsonObject &o)
 void Cmt2300Module::onEvFrame(const QJsonObject &obj)
 {
     QString ev = obj.value("ev").toString();
+
+    /* 独立 Manchester 波特率识别事件：只更新本分组，不进入主扫描结果表 */
+    if (ev == "baud" || ev.startsWith("baud_")) {
+        if (ev == "baud_start") {
+            m_baudStartBtn->setEnabled(false);
+            m_baudStopBtn->setEnabled(true);
+            m_baudState->setText(QString::fromUtf8(
+                "识别中 · 通道 %1 · 门限 %2 dBm · 请一直按按键")
+                .arg(obj.value("ch").toInt() + 1)
+                .arg(obj.value("thr").toInt()));
+            m_baudValue->setText(QString::fromUtf8("识别结果：等待曼彻斯特波形 ..."));
+        } else if (ev == "baud_probe") {
+            m_baudState->setText(QString::fromUtf8(
+                "探测 %1 · %2 MHz (FH=%3) · %4 dBm · 边沿 %5 · 候选半位宽 %6 us")
+                .arg(obj.value("band").toString().isEmpty()
+                         ? QString::fromUtf8("当前通道") : obj.value("band").toString())
+                .arg(QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3))
+                .arg(obj.value("chnl").toInt())
+                .arg(obj.value("rssi").toInt())
+                .arg(obj.value("edges").toInt())
+                .arg(obj.value("cand_half_us").toInt()));
+        } else if (ev == "baud") {
+            int baud = obj.value("baud").toInt();
+            int std = obj.value("std").toInt();
+            int bit = obj.value("bit_us").toInt();
+            int half = obj.value("half_us").toInt();
+            QString band = obj.value("band").toString();
+            if (band.isEmpty()) band = QString::fromUtf8("当前通道");
+            m_baudValue->setText(QString::fromUtf8(
+                "识别结果：%1 bps%2（位宽 %3 us · 半位宽 %4 us · 内点 %5% · 置信 %6%）")
+                .arg(baud)
+                .arg(std > 0 ? QString::fromUtf8(" ≈ 标准 %1 bps").arg(std) : QString())
+                .arg(bit).arg(half)
+                .arg(obj.value("inlier").toInt())
+                .arg(obj.value("conf").toInt()));
+            m_baudState->setText(QString::fromUtf8(
+                "已确认曼彻斯特波特率 · %1 · %2 MHz · %3 dBm")
+                .arg(band)
+                .arg(QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3))
+                .arg(obj.value("rssi").toInt()));
+            int row = m_baudTable->rowCount();
+            m_baudTable->insertRow(row);
+            while (m_baudTable->rowCount() > 100) m_baudTable->removeRow(0);
+            QStringList cells;
+            cells << QTime::currentTime().toString("HH:mm:ss")
+                  << band
+                  << QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3)
+                  << QString::number(obj.value("rssi").toInt())
+                  << QString::number(baud)
+                  << (std > 0 ? QString::number(std) : QString::fromUtf8("-"))
+                  << QString::number(bit)
+                  << QString::number(half)
+                  << QString::number(obj.value("edges").toInt())
+                  << QString::number(obj.value("inlier").toInt())
+                  << QString::number(obj.value("conf").toInt());
+            for (int c = 0; c < cells.size(); ++c)
+                m_baudTable->setItem(row, c, new QTableWidgetItem(cells.at(c)));
+            m_baudLog->append(QString::fromUtf8(
+                "[识别] %1 bps (标准 %2) · %3 · %4 MHz · 位宽 %5 us / 半位宽 %6 us · 边沿 %7 · 内点 %8% · 置信 %9%")
+                .arg(baud).arg(std > 0 ? QString::number(std) : QString::fromUtf8("-"))
+                .arg(band)
+                .arg(QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3))
+                .arg(bit).arg(half)
+                .arg(obj.value("edges").toInt())
+                .arg(obj.value("inlier").toInt())
+                .arg(obj.value("conf").toInt()));
+            m_baudTable->scrollToBottom();
+        } else if (ev == "baud_keep") {
+            m_baudState->setText(QString::fromUtf8(
+                "保持识别中 · 已确认 %1 bps").arg(obj.value("baud").toInt()));
+        } else if (ev == "baud_done") {
+            m_baudStartBtn->setEnabled(true);
+            m_baudStopBtn->setEnabled(false);
+            m_baudState->setText(QString::fromUtf8(
+                "识别已结束 · 最近结果 %1 bps")
+                .arg(obj.value("baud").toInt() > 0
+                     ? QString::number(obj.value("baud").toInt())
+                     : QString::fromUtf8("未识别")));
+        }
+        return;
+    }
+
     if (ev == "rf_start") {
         m_scanRunning = true;
         m_stopScanBtn->setEnabled(true);

@@ -10,6 +10,7 @@ class QComboBox;
 class QPushButton;
 class QLabel;
 class QSpinBox;
+class QDoubleSpinBox;
 class QTableWidget;
 class QTextEdit;
 
@@ -35,6 +36,9 @@ private slots:
     void onApplySelected();
     void onChannelChanged(int idx);
     void onClearResults();
+    void onApplyFreq();                          /* 按输入频率配置到当前通道（cmt_freq） */
+    void onBaudStart();                          /* 独立 Manchester 波特率识别（cmt_baud on=1） */
+    void onBaudStop();                           /* 停止波特率识别（cmt_baud on=0） */
     void onEvFrame(const QJsonObject &obj);
 
 private:
@@ -47,6 +51,7 @@ private:
     int  currentChannel() const;                 /* 当前通道号 0..chnum-1 */
     int  selectedBandIdx() const;                /* 选中行的频段 idx，无选中返回 -1 */
     void applySelectedBand();                    /* 选中命中频段 -> 配置到当前通道 */
+    bool configureFreq(const QString &action);   /* 按输入频率配置到当前通道，返回是否成功 */
     int  findRowByFreq(double freqHz) const;     /* 找同频行（容差 2.5kHz），没有返回 -1 */
 
     SerialLink   *m_link;
@@ -64,6 +69,18 @@ private:
     QMap<QString, QJsonObject> m_bandInfo;       /* 频段名 -> {idx, base, ready, modes} */
     bool         m_loopScan;                     /* 未凑满时排除锁定组继续轮询（loop=1） */
     bool         m_scanRunning;                  /* 扫描进行中（收到 rf_done 前） */
+
+    /* 独立 Manchester 波特率识别面板（与常见频率扫描分离，后续再合并） */
+    QDoubleSpinBox *m_freqSpin;                  /* 手动配置频率 MHz（与扫描分离） */
+    QLabel         *m_freqState;
+    int             m_configuredFreqKhz;         /* 最近一次成功配置的实际频率 kHz */
+    QPushButton  *m_baudStartBtn;
+    QPushButton  *m_baudStopBtn;
+    QComboBox    *m_baudModeCombo;
+    QLabel       *m_baudState;
+    QLabel       *m_baudValue;
+    QTableWidget *m_baudTable;
+    QTextEdit    *m_baudLog;
 };
 
 #endif // CMT2300MODULE_H
