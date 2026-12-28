@@ -55,7 +55,10 @@ Cmt2300Module::Cmt2300Module(SerialLink *link, QWidget *parent)
       m_freqSpin(nullptr), m_freqState(nullptr), m_configuredFreqKhz(0),
       m_baudStartBtn(nullptr), m_baudStopBtn(nullptr),
       m_baudModeCombo(nullptr), m_baudState(nullptr), m_baudValue(nullptr),
-      m_baudTable(nullptr), m_baudLog(nullptr)
+      m_baudTable(nullptr), m_baudLog(nullptr),
+      m_fsStartBtn(nullptr), m_fsStopBtn(nullptr), m_fsThrSpin(nullptr),
+      m_fsStepSpin(nullptr), m_fsChnlSpin(nullptr), m_fsState(nullptr),
+      m_fsTable(nullptr), m_fsRunning(false)
 {
     buildUi();
     connect(m_link, &SerialLink::evFrame, this, &Cmt2300Module::onEvFrame);
@@ -280,6 +283,64 @@ void Cmt2300Module::buildUi()
     bv2->addWidget(m_baudLog);
     root->addWidget(baudBox);
 
+    /* ---- 快速全频段扫频（fast-scan 分支：遍历全部已填 bank，只看 RSSI） ---- */
+    QGroupBox *fsBox = new QGroupBox(QString::fromUtf8(
+        " 快速全频段扫频（遍历全部已填频段，仅看载波 RSSI，不判调制/码流） "), this);
+    QVBoxLayout *fv = new QVBoxLayout(fsBox);
+
+    QHBoxLayout *fh = new QHBoxLayout();
+    m_fsStartBtn = new QPushButton(QString::fromUtf8("开始快速全频扫"), fsBox);
+    m_fsStartBtn->setToolTip(QString::fromUtf8(
+        "下发 cmt_fastscan on=1：遍历频段表全部已填 RFPDK bank 的频段，\n"
+        "按 2.5kHz/步短驻留快采 RSSI，不开 DOUT、不做码流/试解调，数秒扫完"));
+    m_fsStopBtn = new QPushButton(QString::fromUtf8("停止"), fsBox);
+    m_fsStopBtn->setEnabled(false);
+    connect(m_fsStartBtn, &QPushButton::clicked, this, &Cmt2300Module::onFastScanStart);
+    connect(m_fsStopBtn, &QPushButton::clicked, this, &Cmt2300Module::onFastScanStop);
+    fh->addWidget(m_fsStartBtn);
+    fh->addWidget(m_fsStopBtn);
+    fh->addSpacing(8);
+    fh->addWidget(new QLabel(QString::fromUtf8("命中门限"), fsBox));
+    m_fsThrSpin = new QSpinBox(fsBox);
+    m_fsThrSpin->setRange(-120, 0);
+    m_fsThrSpin->setValue(-60);
+    m_fsThrSpin->setSuffix(QString::fromUtf8(" dBm"));
+    m_fsThrSpin->setToolTip(QString::fromUtf8("峰值 RSSI 高于此值判为命中（默认 -60 dBm，低于锁定门限以便发现弱载波）"));
+    fh->addWidget(m_fsThrSpin);
+    fh->addSpacing(8);
+    fh->addWidget(new QLabel(QString::fromUtf8("每点驻留"), fsBox));
+    m_fsStepSpin = new QSpinBox(fsBox);
+    m_fsStepSpin->setRange(2, 50);
+    m_fsStepSpin->setValue(6);
+    m_fsStepSpin->setSuffix(QString::fromUtf8(" ms"));
+    m_fsStepSpin->setToolTip(QString::fromUtf8("每频点 RSSI 快采窗口，越小越快但越可能漏短突发（默认 6ms）"));
+    fh->addWidget(m_fsStepSpin);
+    fh->addSpacing(8);
+    fh->addWidget(new QLabel(QString::fromUtf8("频点步数"), fsBox));
+    m_fsChnlSpin = new QSpinBox(fsBox);
+    m_fsChnlSpin->setRange(0, 16);
+    m_fsChnlSpin->setValue(16);
+    m_fsChnlSpin->setSuffix(QString::fromUtf8(" 步"));
+    m_fsChnlSpin->setToolTip(QString::fromUtf8("每频段向上扫 FH_CHANNEL 0..N（2.5kHz/步，16=0~+40kHz）"));
+    fh->addWidget(m_fsChnlSpin);
+    fh->addSpacing(8);
+    m_fsState = new QLabel(QString::fromUtf8("未开始"), fsBox);
+    m_fsState->setStyleSheet("color:#666666;");
+    fh->addWidget(m_fsState, 1);
+    fv->addLayout(fh);
+
+    m_fsTable = new QTableWidget(0, 6, fsBox);
+    m_fsTable->setHorizontalHeaderLabels(QStringList()
+        << QString::fromUtf8("频段") << QString::fromUtf8("idx")
+        << QString::fromUtf8("峰值频点 MHz") << QString::fromUtf8("峰值 RSSI dBm")
+        << QString::fromUtf8("命中") << QString::fromUtf8("调制 Bank"));
+    m_fsTable->horizontalHeader()->setStretchLastSection(true);
+    m_fsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_fsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_fsTable->setMaximumHeight(220);
+    fv->addWidget(m_fsTable);
+    root->addWidget(fsBox);
+
     /* ---- 说明 / 应答详情 ---- */
     QGroupBox *infoBox = new QGroupBox(QString::fromUtf8(" 应答 / 说明 "), this);
     QVBoxLayout *iv = new QVBoxLayout(infoBox);
@@ -288,7 +349,11 @@ void Cmt2300Module::buildUi()
     m_info->setFont(QFont("Consolas", 9));
     m_info->setMaximumHeight(150);
     m_info->setPlainText(QString::fromUtf8(
-        "固定常见频率：只扫 433.92 / 433.660 / 434.200 / 315.00 四组，不再全频段扫描。\n"
+        "固定常见频率：主扫描只扫 433.92 / 433.660 / 434.200 / 315.00 四组（不判全频段）。\n"
+        "快速全频段扫频(fast-scan 分支)：点「开始快速全频扫」下发 cmt_fastscan on=1，\n"
+        "        遍历频段表全部已填 RFPDK bank 的频段，2.5kHz/步短驻留仅快采 RSSI，\n"
+        "        不开 DOUT、不判调制/码流，数秒扫完；ev=fs_band 每频段报峰值，\n"
+        "        ev=fs_hit 报命中频点，ev=fs_done 报汇总。命中行浅黄高亮。\n"
         "细变频：每组分配 3s（上位机「每组时间」可调），按 2.5kHz/步扫 FH_CHANNEL 0~16\n"
         "        （0~+40kHz 共 17 点，约 176ms/点）；315M 双 bank 前后半程各试一套。\n"
         "锁定：任一点 RSSI > 锁定门限(默认 -30dBm) 即锁定该组，采 200ms DOUT 码流后\n"
@@ -714,6 +779,47 @@ void Cmt2300Module::onBaudStop()
     m_baudState->setText(QString::fromUtf8("已请求停止识别"));
 }
 
+void Cmt2300Module::onFastScanStart()
+{
+    if (!ensureConnected()) return;
+    m_fsTable->setRowCount(0);
+    QJsonObject req;
+    req.insert("cmd", "cmt_fastscan");
+    req.insert("on", 1);
+    req.insert("ch", currentChannel());
+    req.insert("thr", m_fsThrSpin->value());
+    req.insert("step_ms", m_fsStepSpin->value());
+    req.insert("chnl_max", m_fsChnlSpin->value());
+    QJsonObject r = m_link->request(req, 2000);
+    showResult(r, QString::fromUtf8("cmt_fastscan(on=1)"));
+    if (r.value("ok").toBool()) {
+        m_fsRunning = true;
+        m_fsStartBtn->setEnabled(false);
+        m_fsStopBtn->setEnabled(true);
+        m_fsState->setText(QString::fromUtf8(
+            "扫频中 · 通道 %1 · 门限 %2 dBm · %3 ms/点 ...")
+            .arg(currentChannel() + 1)
+            .arg(m_fsThrSpin->value())
+            .arg(m_fsStepSpin->value()));
+    } else if (r.value("err").toString() == "busy") {
+        m_fsState->setText(QString::fromUtf8("忙：请先停止正在进行的扫描/识别"));
+    } else {
+        m_fsState->setText(QString::fromUtf8("启动失败：%1")
+            .arg(r.value("err").toString()));
+    }
+}
+
+void Cmt2300Module::onFastScanStop()
+{
+    if (!ensureConnected()) return;
+    QJsonObject req;
+    req.insert("cmd", "cmt_fastscan");
+    req.insert("on", 0);
+    QJsonObject r = m_link->request(req, 2000);
+    showResult(r, QString::fromUtf8("cmt_fastscan(on=0)"));
+    m_fsState->setText(QString::fromUtf8("已请求停止快速扫频"));
+}
+
 /* 找同频行：容差 2.5kHz */
 int Cmt2300Module::findRowByFreq(double freqHz) const
 {
@@ -898,6 +1004,76 @@ void Cmt2300Module::onEvFrame(const QJsonObject &obj)
                 .arg(obj.value("baud").toInt() > 0
                      ? QString::number(obj.value("baud").toInt())
                      : QString::fromUtf8("未识别")));
+        }
+        return;
+    }
+
+    /* 快速全频段扫频事件：只更新本分组，不进入主扫描结果表 */
+    if (ev == "fs_start" || ev == "fs_band" || ev == "fs_hit" || ev == "fs_done") {
+        if (ev == "fs_start") {
+            m_fsRunning = true;
+            m_fsStartBtn->setEnabled(false);
+            m_fsStopBtn->setEnabled(true);
+            m_fsState->setText(QString::fromUtf8(
+                "快速全频扫启动 · %1 个频段 · 门限 %2 dBm · %3 ms/点")
+                .arg(obj.value("bands").toInt())
+                .arg(obj.value("thr").toInt())
+                .arg(obj.value("step_ms").toInt()));
+        } else if (ev == "fs_band") {
+            int row = m_fsTable->rowCount();
+            m_fsTable->insertRow(row);
+            bool hit = obj.value("hit").toBool();
+            QStringList cells;
+            cells << obj.value("band").toString()
+                  << QString::number(obj.value("idx").toInt())
+                  << QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3)
+                  << QString::number(obj.value("rssi").toInt())
+                  << (hit ? QString::fromUtf8("命中") : QString::fromUtf8("-"))
+                  << QString::fromUtf8("prof%1").arg(obj.value("prof").toInt());
+            for (int c = 0; c < cells.size(); ++c)
+                m_fsTable->setItem(row, c, new QTableWidgetItem(cells.at(c)));
+            if (hit) {
+                for (int c = 0; c < m_fsTable->columnCount(); ++c) {
+                    if (QTableWidgetItem *it = m_fsTable->item(row, c))
+                        it->setBackground(QBrush(CMT_HIT_BG));
+                }
+                m_fsState->setText(QString::fromUtf8(
+                    "命中 %1 %2 MHz · %3 dBm · 门限 %4 dBm")
+                    .arg(obj.value("band").toString())
+                    .arg(QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3))
+                    .arg(obj.value("rssi").toInt())
+                    .arg(obj.value("thr").toInt()));
+            }
+            m_fsTable->scrollToBottom();
+        } else if (ev == "fs_hit") {
+            /* 命中频点同步记入命中表数据源，便于在主「命中频段表」查看 */
+            if (!obj.value("band").toString().isEmpty())
+                m_hits.insert(obj.value("band").toString(), obj);
+            appendStatus(QString::fromUtf8(
+                "[快速扫频命中] %1 %2 MHz (CHNL=%3, prof=%4) · %5 dBm · 连击 %6 · %7")
+                .arg(obj.value("band").toString())
+                .arg(QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3))
+                .arg(obj.value("chnl").toInt())
+                .arg(obj.value("prof").toInt())
+                .arg(obj.value("rssi").toInt())
+                .arg(obj.value("streak").toInt())
+                .arg(obj.value("mod").toString()));
+        } else if (ev == "fs_done") {
+            m_fsRunning = false;
+            m_fsStartBtn->setEnabled(true);
+            m_fsStopBtn->setEnabled(false);
+            QString msg = QString::fromUtf8(
+                "[快速扫频完成] 扫过 %1 个频段 · 命中 %2 个 · 耗时 %3 ms · 门限 %4 dBm · %5 ms/点%6")
+                .arg(obj.value("bands").toInt())
+                .arg(obj.value("hits").toInt())
+                .arg(obj.value("ms").toInt())
+                .arg(obj.value("thr").toInt())
+                .arg(obj.value("step_ms").toInt())
+                .arg(obj.value("stopped").toBool()
+                     ? QString::fromUtf8("（已手动停止）") : QString());
+            appendStatus(msg);
+            m_fsState->setText(QString::fromUtf8("完成 · 命中 %1 个频段")
+                .arg(obj.value("hits").toInt()));
         }
         return;
     }

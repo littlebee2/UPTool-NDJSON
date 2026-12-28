@@ -39,6 +39,8 @@ private slots:
     void onApplyFreq();                          /* 按输入频率配置到当前通道（cmt_freq） */
     void onBaudStart();                          /* 独立 Manchester 波特率识别（cmt_baud on=1） */
     void onBaudStop();                           /* 停止波特率识别（cmt_baud on=0） */
+    void onFastScanStart();                      /* 快速全频段扫频（cmt_fastscan on=1） */
+    void onFastScanStop();                       /* 停止快速全频段扫频（cmt_fastscan on=0） */
     void onEvFrame(const QJsonObject &obj);
 
 private:
@@ -81,6 +83,16 @@ private:
     QLabel       *m_baudValue;
     QTableWidget *m_baudTable;
     QTextEdit    *m_baudLog;
+
+    /* 快速全频段扫频面板（fast-scan 分支，只看载波 RSSI，不判调制/码流） */
+    QPushButton  *m_fsStartBtn;
+    QPushButton  *m_fsStopBtn;
+    QSpinBox     *m_fsThrSpin;                   /* 命中门限，默认 -60 dBm */
+    QSpinBox     *m_fsStepSpin;                  /* 每频点驻留 ms，默认 6 */
+    QSpinBox     *m_fsChnlSpin;                  /* 每频段向上扫 FH_CHANNEL 数，默认 16 */
+    QLabel       *m_fsState;
+    QTableWidget *m_fsTable;
+    bool          m_fsRunning;
 };
 
 #endif // CMT2300MODULE_H
