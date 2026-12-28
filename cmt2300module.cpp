@@ -14,11 +14,14 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QListWidget>
+#include <QListWidgetItem>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPoint>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QTime>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -69,17 +72,49 @@ Cmt2300Module::Cmt2300Module(SerialLink *link, QWidget *parent)
 
 void Cmt2300Module::buildUi()
 {
-    QVBoxLayout *root = new QVBoxLayout(this);
+    /* 模块内分页：左侧子导航 + 右侧 QStackedWidget，把不同检测功能分开，避免界面拥挤 */
+    QHBoxLayout *root = new QHBoxLayout(this);
+    m_subNav = new QListWidget(this);
+    m_subNav->setFixedWidth(150);
+    m_subNav->setStyleSheet(
+        "QListWidget { font-size: 13px; outline: 0; }"
+        "QListWidget::item { padding: 10px 8px; border-radius: 4px; }"
+        "QListWidget::item:selected { background: #2d6cdf; color: #ffffff; }"
+        "QListWidget::item:hover:!selected { background: #e8eef8; }");
+    m_subNav->addItem(new QListWidgetItem(QString::fromUtf8("常见频率细变频")));
+    m_subNav->addItem(new QListWidgetItem(QString::fromUtf8("快速全频段扫频")));
+    m_subNav->addItem(new QListWidgetItem(QString::fromUtf8("曼彻斯特波特率")));
+    m_subNav->addItem(new QListWidgetItem(QString::fromUtf8("应答 / 说明")));
+    m_subStack = new QStackedWidget(this);
+    connect(m_subNav, &QListWidget::currentRowChanged,
+            m_subStack, &QStackedWidget::setCurrentIndex);
+    root->addWidget(m_subNav);
+    root->addWidget(m_subStack, 1);
+
+    /* 4 个功能页，每页一个独立容器 */
+    QWidget *pageScan = new QWidget(m_subStack);
+    QWidget *pageFast = new QWidget(m_subStack);
+    QWidget *pageBaud = new QWidget(m_subStack);
+    QWidget *pageInfo = new QWidget(m_subStack);
+    QVBoxLayout *scanLay = new QVBoxLayout(pageScan);
+    QVBoxLayout *fastLay = new QVBoxLayout(pageFast);
+    QVBoxLayout *baudLay = new QVBoxLayout(pageBaud);
+    QVBoxLayout *infoLay = new QVBoxLayout(pageInfo);
+    m_subStack->addWidget(pageScan);
+    m_subStack->addWidget(pageFast);
+    m_subStack->addWidget(pageBaud);
+    m_subStack->addWidget(pageInfo);
+    m_subNav->setCurrentRow(0);
 
     QLabel *tip = new QLabel(QString::fromUtf8(
         "CMT2300A 常见频率细变频锁定 · 433.92 / 433.660 / 434.200 / 315.00 "
         "(固件命令: cmt_bands / cmt_scan / cmt_stop / cmt_refine / cmt_rssi / cmt_apply / cmt_thr；"
-        "锁定门限/每组时长/目标组数由上位机随命令下发)"), this);
+        "锁定门限/每组时长/目标组数由上位机随命令下发)"), pageScan);
     tip->setStyleSheet("color:#666666;");
-    root->addWidget(tip);
+    scanLay->addWidget(tip);
 
     /* ---- 扫描控制 ---- */
-    QGroupBox *bandBox = new QGroupBox(QString::fromUtf8(" 常见频率细变频扫描控制 "), this);
+    QGroupBox *bandBox = new QGroupBox(QString::fromUtf8(" 常见频率细变频扫描控制 "), pageScan);
     QVBoxLayout *bv = new QVBoxLayout(bandBox);
 
     QHBoxLayout *bh = new QHBoxLayout();
@@ -151,11 +186,11 @@ void Cmt2300Module::buildUi()
     ph->addWidget(m_dwellSpin);
     ph->addStretch();
     bv->addLayout(ph);
-    root->addWidget(bandBox);
+    scanLay->addWidget(bandBox);
 
     /* ---- 检测结果表 ---- */
     QGroupBox *resBox = new QGroupBox(QString::fromUtf8(
-        " 锁定结果 (ev=rf, RSSI > 锁定门限；行上右键配置到 cmt0/1/2) "), this);
+        " 锁定结果 (ev=rf, RSSI > 锁定门限；行上右键配置到 cmt0/1/2) "), pageScan);
     QVBoxLayout *rv = new QVBoxLayout(resBox);
 
     m_resultTable = new QTableWidget(0, 14, resBox);
@@ -182,11 +217,12 @@ void Cmt2300Module::buildUi()
     rh->addWidget(clearBtn);
     rh->addStretch();
     rv->addLayout(rh);
-    root->addWidget(resBox);
+    scanLay->addWidget(resBox);
+    scanLay->addStretch();
 
-    /* ---- 独立功能：Manchester 波形波特率识别（未合并进上方扫描流程） ---- */
+    /* ---- 独立功能：Manchester 波形波特率识别（独立功能，单独分页） ---- */
     QGroupBox *baudBox = new QGroupBox(QString::fromUtf8(
-        " 曼彻斯特波特率识别（独立功能，未合并到扫描） "), this);
+        " 曼彻斯特波特率识别（独立功能，未合并到扫描） "), pageBaud);
     QVBoxLayout *bv2 = new QVBoxLayout(baudBox);
 
     /* 频率配置行（上位机直接指定频率 -> 固件选最近 RFPDK bank + 2.5kHz 微调并驻留 RX） */
@@ -267,11 +303,12 @@ void Cmt2300Module::buildUi()
         "独立 Manchester 波特率识别：波形相邻边沿间隔只落在 T/2 与 T 两个簇，"
         "baud = 1e6 / T；连续 2 次一致才认定。打开后请一直按按键。"));
     bv2->addWidget(m_baudLog);
-    root->addWidget(baudBox);
+    baudLay->addWidget(baudBox);
+    baudLay->addStretch();
 
     /* ---- 快速全频段扫频（fast-scan 分支：遍历全部已填 bank，只看 RSSI） ---- */
     QGroupBox *fsBox = new QGroupBox(QString::fromUtf8(
-        " 快速全频段扫频（遍历全部已填频段，仅看载波 RSSI，不判调制/码流） "), this);
+        " 快速全频段扫频（遍历全部已填频段，仅看载波 RSSI，不判调制/码流） "), pageFast);
     QVBoxLayout *fv = new QVBoxLayout(fsBox);
 
     QHBoxLayout *fh = new QHBoxLayout();
@@ -325,15 +362,16 @@ void Cmt2300Module::buildUi()
     m_fsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_fsTable->setMaximumHeight(220);
     fv->addWidget(m_fsTable);
-    root->addWidget(fsBox);
+    fastLay->addWidget(fsBox);
+    fastLay->addStretch();
 
     /* ---- 说明 / 应答详情 ---- */
-    QGroupBox *infoBox = new QGroupBox(QString::fromUtf8(" 应答 / 说明 "), this);
+    QGroupBox *infoBox = new QGroupBox(QString::fromUtf8(" 应答 / 说明 "), pageInfo);
     QVBoxLayout *iv = new QVBoxLayout(infoBox);
     m_info = new QTextEdit(infoBox);
     m_info->setReadOnly(true);
     m_info->setFont(QFont("Consolas", 9));
-    m_info->setMaximumHeight(150);
+    m_info->setMinimumHeight(360);
     m_info->setPlainText(QString::fromUtf8(
         "固定常见频率：主扫描只扫 433.92 / 433.660 / 434.200 / 315.00 四组（不判全频段）。\n"
         "快速全频段扫频(fast-scan 分支)：点「开始快速全频扫」下发 cmt_fastscan on=1，\n"
@@ -353,13 +391,14 @@ void Cmt2300Module::buildUi()
         "DOUT 三通道守望已删除；DOUT 码流分析保留，仅用于锁定后上报脉宽/波特率等观测值。\n"
         "配置到通道：在「锁定结果」任意一行右键 -> 配置到 cmt0 / cmt1 / cmt2，\n"
         "            下发 cmt_apply 将该行所属频段写入 6-bank 并驻留 RX。\n"
-        "独立波特率识别：下方「开始找波特率」是独立功能（未合并到扫描），打开后请持续按按键，\n"
-        "                固件按曼彻斯特波形 T/2 与 T 双簇反推码元速率，连续 2 次一致才认定。\n"
+        "独立波特率识别：切到「曼彻斯特波特率」页，「开始找波特率」是独立功能（未合并到扫描），\n"
+        "                打开后请持续按按键，固件按曼彻斯特波形 T/2 与 T 双簇反推码元速率，连续 2 次一致才认定。\n"
         "频率配置：输入 MHz 并点「配置频率到通道」(cmt_freq)，固件自动选最近 RFPDK bank +\n"
         "          FH_CHANNEL 2.5kHz 微调并驻留 RX；选「按上方配置频率直接检测」可一步测波特率。\n"
         "提示: 射频前端滤波/匹配需覆盖目标频段，近距离影响较小。完整收发日志见「串口配置」模块。"));
     iv->addWidget(m_info);
-    root->addWidget(infoBox);
+    infoLay->addWidget(infoBox);
+    infoLay->addStretch();
 }
 
 bool Cmt2300Module::ensureConnected()

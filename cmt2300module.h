@@ -14,6 +14,8 @@ class QDoubleSpinBox;
 class QTableWidget;
 class QTextEdit;
 class QPoint;
+class QListWidget;
+class QStackedWidget;
 
 /* 模块 3: CMT2300A 常见频率细变频锁定检测
  * 通过 USART1 NDJSON 下发 cmt_bands / cmt_scan / cmt_refine / cmt_rssi / cmt_thr，
@@ -55,8 +57,10 @@ private:
     bool configureFreq(const QString &action);   /* 按输入频率配置到当前通道，返回是否成功 */
     int  findRowByFreq(double freqHz) const;     /* 找同频行（容差 2.5kHz），没有返回 -1 */
 
-    SerialLink   *m_link;
-    QTableWidget *m_resultTable;
+    SerialLink      *m_link;
+    QListWidget     *m_subNav;                   /* 模块内子导航（分页切换） */
+    QStackedWidget  *m_subStack;                 /* 模块内分页容器 */
+    QTableWidget    *m_resultTable;
     QPushButton  *m_stopScanBtn;                 /* 停止持续扫描按钮 */
     QComboBox    *m_chCombo;
     QSpinBox     *m_thrSpin;                     /* 锁定门限，默认 -30 dBm */
