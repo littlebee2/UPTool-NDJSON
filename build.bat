@@ -1,10 +1,17 @@
 @echo off
-chcp 65001 >nul
 setlocal
-rem Qt/MinGW 已从 E: 迁到 D:，如换机器请改这两行
-set QT=D:\QT\Qt5.14.2\5.14.2\mingw73_64
-set MINGW=D:\QT\Qt5.14.2\Tools\mingw730_64\bin
-set PATH=%QT%\bin;%MINGW%;%PATH%
+rem Detect Qt 5.14 root: D:\QT on build host, E:\QT on dev host
+set "QT="
+set "MINGW="
+if exist "D:\QT\Qt5.14.2\5.14.2\mingw73_64\bin\qmake.exe" set "QT=D:\QT\Qt5.14.2\5.14.2\mingw73_64"
+if exist "D:\QT\Qt5.14.2\Tools\mingw730_64\bin\g++.exe" set "MINGW=D:\QT\Qt5.14.2\Tools\mingw730_64\bin"
+if exist "E:\QT\Qt5.14.2\5.14.2\mingw73_64\bin\qmake.exe" set "QT=E:\QT\Qt5.14.2\5.14.2\mingw73_64"
+if exist "E:\QT\Qt5.14.2\Tools\mingw730_64\bin\g++.exe" set "MINGW=E:\QT\Qt5.14.2\Tools\mingw730_64\bin"
+if "%QT%"=="" (
+  echo Qt 5.14 not found under D:\QT or E:\QT
+  exit /b 1
+)
+set "PATH=%QT%\bin;%MINGW%;%PATH%"
 
 cd /d "%~dp0"
 
