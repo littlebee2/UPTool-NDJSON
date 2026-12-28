@@ -13,6 +13,7 @@ class QSpinBox;
 class QDoubleSpinBox;
 class QTableWidget;
 class QTextEdit;
+class QPoint;
 
 /* 模块 3: CMT2300A 常见频率细变频锁定检测
  * 通过 USART1 NDJSON 下发 cmt_bands / cmt_scan / cmt_refine / cmt_rssi / cmt_thr，
@@ -26,14 +27,10 @@ public:
     explicit Cmt2300Module(SerialLink *link, QWidget *parent = nullptr);
 
 private slots:
-    void onRefreshBands();
     void onScanAll();                            /* 启动常见频率细变频锁定（cmt_scan） */
-    void onScanSelected();
     void onStopScan();                           /* 停止持续轮询扫描（cmt_stop） */
-    void onRefineSelected();
     void onReadRssi();
     void onApplyThr();
-    void onApplySelected();
     void onChannelChanged(int idx);
     void onClearResults();
     void onApplyFreq();                          /* 按输入频率配置到当前通道（cmt_freq） */
@@ -41,25 +38,25 @@ private slots:
     void onBaudStop();                           /* 停止波特率识别（cmt_baud on=0） */
     void onFastScanStart();                      /* 快速全频段扫频（cmt_fastscan on=1） */
     void onFastScanStop();                       /* 停止快速全频段扫频（cmt_fastscan on=0） */
+    void onResultContextMenu(const QPoint &pos); /* 锁定结果行右键 -> 配置到 cmt0/1/2 */
     void onEvFrame(const QJsonObject &obj);
 
 private:
     void buildUi();
     bool ensureConnected();
     void applyCommonParams(QJsonObject &req) const;   /* 随请求下发门限/驻留 */
+    void refreshBandInfo();                      /* 拉取 cmt_bands 刷新频段名->idx 映射与通道数 */
     void showResult(const QJsonObject &r, const QString &action);
     void addResultRow(const QJsonObject &o);
     void appendStatus(const QString &text);
     int  currentChannel() const;                 /* 当前通道号 0..chnum-1 */
-    int  selectedBandIdx() const;                /* 选中行的频段 idx，无选中返回 -1 */
-    void applySelectedBand();                    /* 选中命中频段 -> 配置到当前通道 */
+    void configureBandToChannel(int bandIdx, int ch); /* 配置频段 idx 到指定 cmt0/1/2 */
+    int  bandIdxOfRow(int row) const;            /* 锁定结果行对应的频段 idx，失败 -1 */
     bool configureFreq(const QString &action);   /* 按输入频率配置到当前通道，返回是否成功 */
     int  findRowByFreq(double freqHz) const;     /* 找同频行（容差 2.5kHz），没有返回 -1 */
 
     SerialLink   *m_link;
-    QTableWidget *m_bandTable;
     QTableWidget *m_resultTable;
-    QPushButton  *m_scanSelectedBtn;
     QPushButton  *m_stopScanBtn;                 /* 停止持续扫描按钮 */
     QComboBox    *m_chCombo;
     QSpinBox     *m_thrSpin;                     /* 锁定门限，默认 -30 dBm */

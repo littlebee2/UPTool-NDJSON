@@ -9,11 +9,14 @@
 #include <QGroupBox>
 #include <QFont>
 #include <QHBoxLayout>
+#include <QAction>
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QMenu>
 #include <QMessageBox>
+#include <QPoint>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTime>
@@ -75,28 +78,12 @@ void Cmt2300Module::buildUi()
     tip->setStyleSheet("color:#666666;");
     root->addWidget(tip);
 
-    /* ---- 频段表 + 扫描控制 ---- */
-    QGroupBox *bandBox = new QGroupBox(QString::fromUtf8(" 命中频段表 (选中后配置到通道) "), this);
+    /* ---- 扫描控制 ---- */
+    QGroupBox *bandBox = new QGroupBox(QString::fromUtf8(" 常见频率细变频扫描控制 "), this);
     QVBoxLayout *bv = new QVBoxLayout(bandBox);
 
-    m_bandTable = new QTableWidget(0, 6, bandBox);
-    m_bandTable->setHorizontalHeaderLabels(QStringList()
-        << QString::fromUtf8("idx") << QString::fromUtf8("频段")
-        << QString::fromUtf8("基准 MHz") << QString::fromUtf8("扫描范围")
-        << QString::fromUtf8("解调 Bank") << QString::fromUtf8("波特率(估算)"));
-    m_bandTable->horizontalHeader()->setStretchLastSection(true);
-    m_bandTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_bandTable->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_bandTable->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_bandTable->setMaximumHeight(260);
-    bv->addWidget(m_bandTable);
-
     QHBoxLayout *bh = new QHBoxLayout();
-    QPushButton *hitBtn = new QPushButton(QString::fromUtf8("命中频段表"), bandBox);
     QPushButton *scanAllBtn = new QPushButton(QString::fromUtf8("开始常见频率细变频"), bandBox);
-    m_scanSelectedBtn = new QPushButton(QString::fromUtf8("扫描选中频段"), bandBox);
-    QPushButton *refineBtn = new QPushButton(QString::fromUtf8("细分选中频点"), bandBox);
-    QPushButton *applySelBtn = new QPushButton(QString::fromUtf8("配置选中频段到通道"), bandBox);
     QPushButton *rssiBtn = new QPushButton(QString::fromUtf8("读当前 RSSI"), bandBox);
     /* 持续轮询：一轮未凑满目标组数时，排除已锁定组继续下一轮，直到凑满或点「停止扫描」 */
     QCheckBox *loopChk = new QCheckBox(QString::fromUtf8("持续扫描"), bandBox);
@@ -109,16 +96,9 @@ void Cmt2300Module::buildUi()
     m_stopScanBtn->setEnabled(false);
     m_stopScanBtn->setToolTip(QString::fromUtf8("下发 cmt_stop，结束持续轮询"));
     connect(scanAllBtn, &QPushButton::clicked, this, &Cmt2300Module::onScanAll);
-    connect(m_scanSelectedBtn, &QPushButton::clicked, this, &Cmt2300Module::onScanSelected);
     connect(m_stopScanBtn, &QPushButton::clicked, this, &Cmt2300Module::onStopScan);
-    connect(refineBtn, &QPushButton::clicked, this, &Cmt2300Module::onRefineSelected);
-    connect(applySelBtn, &QPushButton::clicked, this, &Cmt2300Module::onApplySelected);
     connect(rssiBtn, &QPushButton::clicked, this, &Cmt2300Module::onReadRssi);
-    bh->addWidget(hitBtn);
     bh->addWidget(scanAllBtn);
-    bh->addWidget(m_scanSelectedBtn);
-    bh->addWidget(refineBtn);
-    bh->addWidget(applySelBtn);
     bh->addWidget(rssiBtn);
     bh->addWidget(loopChk);
     bh->addWidget(m_stopScanBtn);
@@ -135,7 +115,8 @@ void Cmt2300Module::buildUi()
         m_chCombo->addItem(QString::fromUtf8("通道 %1").arg(c + 1), c);
     m_chCombo->blockSignals(false);
     m_chCombo->setToolTip(QString::fromUtf8(
-        "切换 1~3 路 CMT2300A；切换时若已选中命中频段，会自动把该频段配置到新通道"));
+        "选择 1~3 路 CMT2300A 作为扫描/读 RSSI/频率配置的目标通道；\n"
+        "如需把锁定结果配置到指定通道，请在「锁定结果」对应行右键"));
     connect(m_chCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(onChannelChanged(int)));
     ph->addWidget(m_chCombo);
     ph->addSpacing(12);
@@ -173,7 +154,8 @@ void Cmt2300Module::buildUi()
     root->addWidget(bandBox);
 
     /* ---- 检测结果表 ---- */
-    QGroupBox *resBox = new QGroupBox(QString::fromUtf8(" 锁定结果 (ev=rf, RSSI > 锁定门限) "), this);
+    QGroupBox *resBox = new QGroupBox(QString::fromUtf8(
+        " 锁定结果 (ev=rf, RSSI > 锁定门限；行上右键配置到 cmt0/1/2) "), this);
     QVBoxLayout *rv = new QVBoxLayout(resBox);
 
     m_resultTable = new QTableWidget(0, 14, resBox);
@@ -188,6 +170,10 @@ void Cmt2300Module::buildUi()
     m_resultTable->horizontalHeader()->setStretchLastSection(true);
     m_resultTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_resultTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_resultTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_resultTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_resultTable, &QTableWidget::customContextMenuRequested,
+            this, &Cmt2300Module::onResultContextMenu);
     rv->addWidget(m_resultTable);
 
     QHBoxLayout *rh = new QHBoxLayout();
@@ -353,6 +339,7 @@ void Cmt2300Module::buildUi()
         "快速全频段扫频(fast-scan 分支)：点「开始快速全频扫」下发 cmt_fastscan on=1，\n"
         "        遍历频段表全部已填 RFPDK bank 的频段，2.5kHz/步短驻留仅快采 RSSI，\n"
         "        不开 DOUT、不判调制/码流，数秒扫完；ev=fs_band 每频段报峰值，\n"
+        "        表格只显示 RSSI 高于命中门限的命中频段，未命中不输出。\n"
         "        ev=fs_hit 报命中频点，ev=fs_done 报汇总。命中行浅黄高亮。\n"
         "细变频：每组分配 3s（上位机「每组时间」可调），按 2.5kHz/步扫 FH_CHANNEL 0~16\n"
         "        （0~+40kHz 共 17 点，约 176ms/点）；315M 双 bank 前后半程各试一套。\n"
@@ -361,11 +348,11 @@ void Cmt2300Module::buildUi()
         "多轮排除：一轮扫完未凑满「目标组数」(默认 2) 时，下一轮排除已锁定组继续细变频，\n"
         "          直到凑满目标组数或点「停止扫描」。勾选「持续扫描」可不限轮数一直轮询。\n"
         "实时进度：状态栏显示 ev=rf_tune(当前组/频点/RSSI) 与 ev=rf_round(每轮锁定组与耗时)。\n"
-        "细分选中频点：手动以该频段 RFPDK 基准频点为起点快采 17 点找峰，再按每组时间驻留判码流。\n"
         "波特率：固件不上传 baud，只上报 DOUT 脉宽中位数；上位机按 1e6/width_us 估算。\n"
         "结果表：同频(2.5kHz)只保留 RSSI 更强的一条，最多 300 行。\n"
         "DOUT 三通道守望已删除；DOUT 码流分析保留，仅用于锁定后上报脉宽/波特率等观测值。\n"
-        "通道：1~3 路可切换；选中命中频段后点「配置选中频段到通道」会写入 6-bank 并驻留 RX。\n"
+        "配置到通道：在「锁定结果」任意一行右键 -> 配置到 cmt0 / cmt1 / cmt2，\n"
+        "            下发 cmt_apply 将该行所属频段写入 6-bank 并驻留 RX。\n"
         "独立波特率识别：下方「开始找波特率」是独立功能（未合并到扫描），打开后请持续按按键，\n"
         "                固件按曼彻斯特波形 T/2 与 T 双簇反推码元速率，连续 2 次一致才认定。\n"
         "频率配置：输入 MHz 并点「配置频率到通道」(cmt_freq)，固件自动选最近 RFPDK bank +\n"
@@ -407,22 +394,14 @@ void Cmt2300Module::appendStatus(const QString &text)
     m_info->append(text);
 }
 
-void Cmt2300Module::onRefreshBands()
+/* 静默拉取 cmt_bands，只建立「频段名 -> idx」映射与通道数，不渲染表格、不覆盖状态栏 */
+void Cmt2300Module::refreshBandInfo()
 {
-    if (!ensureConnected()) return;
+    if (!m_link->isConnected()) return;
     QJsonObject req;
     req.insert("cmd", "cmt_bands");
     QJsonObject r = m_link->request(req, 2000);
-    showResult(r, QString::fromUtf8("cmt_bands"));
     if (!r.value("ok").toBool() || !r.contains("bands")) return;
-
-    if (r.contains("thr")) m_thrSpin->setValue(r.value("thr").toInt());
-    /* 驻留由上位机控制，绝不用固件回显值反向覆盖 SpinBox */
-    if (r.contains("dwell") && r.value("dwell").toInt() != m_dwellSpin->value()) {
-        m_info->append(QString::fromUtf8("[cmt_bands] 固件兜底驻留=%1ms，上位机=%2ms；"
-                                         "以%2ms 随命令下发为准")
-                           .arg(r.value("dwell").toInt()).arg(m_dwellSpin->value()));
-    }
 
     int chnum = r.contains("chnum") ? r.value("chnum").toInt() : m_chCombo->count();
     if (chnum > 0 && chnum != m_chCombo->count()) {
@@ -442,79 +421,6 @@ void Cmt2300Module::onRefreshBands()
         QJsonObject b = arr.at(i).toObject();
         m_bandInfo.insert(b.value("name").toString(), b);
     }
-
-    const bool hasHits = !m_hits.isEmpty();
-    QList<QJsonObject> rows;
-    for (int i = 0; i < arr.size(); ++i) {
-        QJsonObject b = arr.at(i).toObject();
-        if (hasHits) {
-            if (!m_hits.contains(b.value("name").toString())) continue;
-        } else if (!b.value("ready").toBool(false)) {
-            continue;
-        }
-        rows.append(b);
-    }
-
-    m_bandTable->setRowCount(rows.size());
-    for (int row = 0; row < rows.size(); ++row) {
-        QJsonObject b = rows.at(row);
-        bool ready = b.value("ready").toBool(false);
-        double base = b.value("base").toDouble() / 1e6;
-        QString name = b.value("name").toString();
-        int idx = b.value("idx").toInt(row);
-
-        QTableWidgetItem *idxItem = new QTableWidgetItem(QString::number(idx));
-        idxItem->setData(Qt::UserRole, idx);
-        m_bandTable->setItem(row, 0, idxItem);
-        m_bandTable->setItem(row, 1, new QTableWidgetItem(name));
-        double span = b.value("span").toDouble() / 1000.0;
-        m_bandTable->setItem(row, 2, new QTableWidgetItem(QString::number(base, 'f', 3)));
-        m_bandTable->setItem(row, 3, new QTableWidgetItem(
-            QString::fromUtf8("%1 ~ %2 MHz")
-                .arg(QString::number(base, 'f', 3))
-                .arg(QString::number(base + span, 'f', 3))));
-        QString modes = b.value("modes").toString();
-        QJsonObject hit;
-        if (hasHits) {
-            hit = m_hits.value(name);
-            modes = QString::fromUtf8("%1 (命中 %2 dBm / %3)")
-                        .arg(modes.isEmpty() ? QString::fromUtf8("READY") : modes)
-                        .arg(hit.value("rssi").toInt())
-                        .arg(hit.value("mod").toString());
-        }
-        QTableWidgetItem *bi = new QTableWidgetItem(
-            ready ? (modes.isEmpty() ? QString::fromUtf8("READY") : modes)
-                  : QString::fromUtf8("待填 RFPDK"));
-        bi->setForeground(QBrush(ready ? QColor("#16803a") : QColor("#c0392b")));
-        m_bandTable->setItem(row, 4, bi);
-
-        int baud = hasHits ? cmtBaudOf(hit) : 0;
-        QTableWidgetItem *baudItem = new QTableWidgetItem(
-            baud > 0 ? QString::fromUtf8("≈%1").arg(baud)
-                     : QString::fromUtf8("-"));
-        if (baud > 0) {
-            QFont f = baudItem->font();
-            f.setBold(true);
-            baudItem->setFont(f);
-            baudItem->setToolTip(QString::fromUtf8(
-                "由固件上报的 DOUT 脉宽中位数估算的 NRZ 码元速率 (1e6/width_us)"));
-        }
-        m_bandTable->setItem(row, 5, baudItem);
-
-        if (hasHits) {
-            for (int col = 0; col < 6; ++col) {
-                if (QTableWidgetItem *ci = m_bandTable->item(row, col))
-                    ci->setBackground(QBrush(CMT_HIT_BG));
-            }
-        }
-    }
-    if (m_bandTable->rowCount() > 0 && m_bandTable->currentRow() < 0)
-        m_bandTable->selectRow(0);
-    m_state->setText(hasHits
-        ? QString::fromUtf8("命中频段表: %1 个 (通道 %2)")
-              .arg(rows.size()).arg(currentChannel() + 1)
-        : QString::fromUtf8("暂无命中，显示全部可用频段 %1 个 (通道 %2)")
-              .arg(rows.size()).arg(currentChannel() + 1));
 }
 
 int Cmt2300Module::currentChannel() const
@@ -523,51 +429,85 @@ int Cmt2300Module::currentChannel() const
     return c >= 0 ? c : 0;
 }
 
-int Cmt2300Module::selectedBandIdx() const
+/* 从锁定结果行取对应频段 idx：优先按频段名查 m_bandInfo，缺失时按频率落入范围兜底 */
+int Cmt2300Module::bandIdxOfRow(int row) const
 {
-    int row = m_bandTable->currentRow();
-    if (row < 0) return -1;
-    QTableWidgetItem *it = m_bandTable->item(row, 0);
-    return it ? it->data(Qt::UserRole).toInt() : -1;
+    if (row < 0 || row >= m_resultTable->rowCount()) return -1;
+    QTableWidgetItem *bandItem = m_resultTable->item(row, 0);
+    QString name = bandItem ? bandItem->text() : QString();
+    if (m_bandInfo.contains(name))
+        return m_bandInfo.value(name).value("idx").toInt(-1);
+
+    /* 按频率兜底：找频段 [base, base+span] 覆盖该频点的条目 */
+    QTableWidgetItem *freqItem = m_resultTable->item(row, 1);
+    double freqHz = freqItem ? freqItem->data(Qt::UserRole).toDouble() : 0.0;
+    if (freqHz > 0.0) {
+        for (QMap<QString, QJsonObject>::const_iterator it = m_bandInfo.constBegin();
+             it != m_bandInfo.constEnd(); ++it) {
+            double base = it.value().value("base").toDouble();
+            double span = it.value().value("span").toDouble();
+            if (freqHz >= base && freqHz <= base + span)
+                return it.value().value("idx").toInt(-1);
+        }
+    }
+    return -1;
 }
 
-void Cmt2300Module::applySelectedBand()
+void Cmt2300Module::configureBandToChannel(int bandIdx, int ch)
 {
-    int band = selectedBandIdx();
-    if (band < 0) {
-        appendStatus(QString::fromUtf8("请先点「命中频段表」并选中一行"));
+    if (bandIdx < 0) {
+        appendStatus(QString::fromUtf8("未能确定该行的频段 idx，请先在 「应答/说明」 查看 cmt_bands 应答"));
         return;
     }
+    if (!ensureConnected()) return;
     QJsonObject req;
     req.insert("cmd", "cmt_apply");
-    req.insert("ch", currentChannel());
-    req.insert("band", band);
+    req.insert("ch", ch);
+    req.insert("band", bandIdx);
     QJsonObject r = m_link->request(req, 2000);
-    showResult(r, QString::fromUtf8("cmt_apply"));
+    showResult(r, QString::fromUtf8("cmt_apply(ch=%1,band=%2)").arg(ch).arg(bandIdx));
     if (r.value("ok").toBool())
-        appendStatus(QString::fromUtf8("已把频段 idx=%1 配置到通道 %2，驻留 RX")
-            .arg(band).arg(currentChannel() + 1));
+        appendStatus(QString::fromUtf8("已将频段 idx=%1 (%2 / %3) 配置到 cmt%4，驻留 RX")
+            .arg(bandIdx)
+            .arg(r.value("name").toString())
+            .arg(r.value("mod").toString())
+            .arg(ch));
     else
-        appendStatus(QString::fromUtf8("配置失败: %1").arg(r.value("err").toString()));
+        appendStatus(QString::fromUtf8("配置到 cmt%1 失败: %2")
+            .arg(ch).arg(r.value("err").toString()));
 }
 
-void Cmt2300Module::onApplySelected()
+void Cmt2300Module::onResultContextMenu(const QPoint &pos)
 {
+    int row = m_resultTable->indexAt(pos).row();
+    if (row < 0) return;
+    m_resultTable->selectRow(row);
     if (!ensureConnected()) return;
-    applySelectedBand();
+    if (m_bandInfo.isEmpty()) refreshBandInfo();
+    int bandIdx = bandIdxOfRow(row);
+
+    QMenu menu(this);
+    int chnum = m_chCombo->count();
+    if (chnum < 1) chnum = 1;
+    for (int ch = 0; ch < chnum; ++ch) {
+        QAction *act = menu.addAction(QString::fromUtf8("配置到 cmt%1").arg(ch));
+        connect(act, &QAction::triggered, this, [this, bandIdx, ch]() {
+            configureBandToChannel(bandIdx, ch);
+        });
+    }
+    menu.exec(m_resultTable->viewport()->mapToGlobal(pos));
 }
 
 void Cmt2300Module::onChannelChanged(int idx)
 {
     (void)idx;
-    if (!m_link->isConnected()) return;
-    if (selectedBandIdx() >= 0) applySelectedBand();
-    else m_state->setText(QString::fromUtf8("当前通道 %1").arg(currentChannel() + 1));
+    m_state->setText(QString::fromUtf8("当前通道 cmt%1").arg(currentChannel()));
 }
 
 void Cmt2300Module::onScanAll()
 {
     if (!ensureConnected()) return;
+    refreshBandInfo();   /* 建立频段名->idx 映射，供锁定结果行右键配置到 cmt0/1/2 */
     QJsonObject req;
     req.insert("cmd", "cmt_scan");
     req.insert("ch", currentChannel());
@@ -601,50 +541,6 @@ void Cmt2300Module::onStopScan()
     showResult(r, QString::fromUtf8("cmt_stop"));
     m_stopScanBtn->setEnabled(false);
     m_state->setText(QString::fromUtf8("已请求停止扫描"));
-}
-
-void Cmt2300Module::onScanSelected()
-{
-    if (!ensureConnected()) return;
-    int band = selectedBandIdx();
-    if (band < 0) {
-        appendStatus(QString::fromUtf8("请先点「命中频段表」并选中一行"));
-        return;
-    }
-    QJsonObject req;
-    req.insert("cmd", "cmt_scan");
-    req.insert("ch", currentChannel());
-    req.insert("band", band);
-    req.insert("rounds", 1);
-    applyCommonParams(req);
-    QJsonObject r = m_link->request(req, 2000);
-    showResult(r, QString::fromUtf8("cmt_scan(band=%1)").arg(band));
-    if (r.value("ok").toBool())
-        m_state->setText(QString::fromUtf8("通道 %1 扫描频段 %2 中...")
-                             .arg(currentChannel() + 1).arg(band));
-}
-
-void Cmt2300Module::onRefineSelected()
-{
-    if (!ensureConnected()) return;
-    int band = selectedBandIdx();
-    if (band < 0) {
-        appendStatus(QString::fromUtf8("请先点「命中频段表」并选中一行"));
-        return;
-    }
-    QJsonObject req;
-    req.insert("cmd", "cmt_refine");
-    req.insert("ch", currentChannel());
-    req.insert("band", band);
-    applyCommonParams(req);
-    QJsonObject r = m_link->request(req, 2000);
-    showResult(r, QString::fromUtf8("cmt_refine(band=%1)").arg(band));
-    if (r.value("ok").toBool())
-        m_state->setText(QString::fromUtf8("通道 %1 细分频段 %2 中(每点%3ms)...")
-                             .arg(currentChannel() + 1).arg(band)
-                             .arg(m_dwellSpin->value()));
-    else if (r.value("err").toString() == "busy")
-        m_state->setText(QString::fromUtf8("扫描/细分进行中"));
 }
 
 void Cmt2300Module::onReadRssi()
@@ -1020,35 +916,33 @@ void Cmt2300Module::onEvFrame(const QJsonObject &obj)
                 .arg(obj.value("thr").toInt())
                 .arg(obj.value("step_ms").toInt()));
         } else if (ev == "fs_band") {
+            /* 只显示峰值 RSSI 高于命中门限的频段，未命中不输出 */
+            int rssi = obj.value("rssi").toInt();
+            int thr  = obj.value("thr").toInt(m_fsThrSpin->value());
+            if (rssi <= thr) return;
+            bool hit = obj.value("hit").toBool();
             int row = m_fsTable->rowCount();
             m_fsTable->insertRow(row);
-            bool hit = obj.value("hit").toBool();
             QStringList cells;
             cells << obj.value("band").toString()
                   << QString::number(obj.value("idx").toInt())
                   << QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3)
-                  << QString::number(obj.value("rssi").toInt())
-                  << (hit ? QString::fromUtf8("命中") : QString::fromUtf8("-"))
+                  << QString::number(rssi)
+                  << (hit ? QString::fromUtf8("命中") : QString::fromUtf8("过门限"))
                   << QString::fromUtf8("prof%1").arg(obj.value("prof").toInt());
             for (int c = 0; c < cells.size(); ++c)
                 m_fsTable->setItem(row, c, new QTableWidgetItem(cells.at(c)));
-            if (hit) {
-                for (int c = 0; c < m_fsTable->columnCount(); ++c) {
-                    if (QTableWidgetItem *it = m_fsTable->item(row, c))
-                        it->setBackground(QBrush(CMT_HIT_BG));
-                }
-                m_fsState->setText(QString::fromUtf8(
-                    "命中 %1 %2 MHz · %3 dBm · 门限 %4 dBm")
-                    .arg(obj.value("band").toString())
-                    .arg(QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3))
-                    .arg(obj.value("rssi").toInt())
-                    .arg(obj.value("thr").toInt()));
+            for (int c = 0; c < m_fsTable->columnCount(); ++c) {
+                if (QTableWidgetItem *it = m_fsTable->item(row, c))
+                    it->setBackground(QBrush(CMT_HIT_BG));
             }
+            m_fsState->setText(QString::fromUtf8(
+                "命中 %1 %2 MHz · %3 dBm · 门限 %4 dBm")
+                .arg(obj.value("band").toString())
+                .arg(QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3))
+                .arg(rssi).arg(thr));
             m_fsTable->scrollToBottom();
         } else if (ev == "fs_hit") {
-            /* 命中频点同步记入命中表数据源，便于在主「命中频段表」查看 */
-            if (!obj.value("band").toString().isEmpty())
-                m_hits.insert(obj.value("band").toString(), obj);
             appendStatus(QString::fromUtf8(
                 "[快速扫频命中] %1 %2 MHz (CHNL=%3, prof=%4) · %5 dBm · 连击 %6 · %7")
                 .arg(obj.value("band").toString())
@@ -1190,7 +1084,7 @@ void Cmt2300Module::onEvFrame(const QJsonObject &obj)
                 "未凑满 %1 组 > %2 dBm；可勾选「持续扫描」或调低锁定门限")
                 .arg(target).arg(obj.value("thr").toInt()));
         else if (!m_hits.isEmpty())
-            appendStatus(QString::fromUtf8("已记录 %1 个锁定频段，点「命中频段表」查看并配置到通道")
+            appendStatus(QString::fromUtf8("已记录 %1 个锁定频段，可在「锁定结果」行上右键配置到 cmt0/1/2")
                              .arg(m_hits.size()));
     }
 }
