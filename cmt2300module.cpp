@@ -308,7 +308,7 @@ void Cmt2300Module::buildUi()
 
     /* ---- 快速全频段扫频（fast-scan 分支：遍历全部已填 bank，只看 RSSI） ---- */
     QGroupBox *fsBox = new QGroupBox(QString::fromUtf8(
-        " 快速全频段扫频（遍历全部已填频段，仅看载波 RSSI；命中行右键配置到 cmt0/1/2） "), pageFast);
+        " 快速全频段扫频（遍历全部已填频段，纯 RSSI 判 OOK；命中行右键配置到 cmt0/1/2） "), pageFast);
     QVBoxLayout *fv = new QVBoxLayout(fsBox);
 
     QHBoxLayout *fh = new QHBoxLayout();
@@ -322,7 +322,8 @@ void Cmt2300Module::buildUi()
     m_fsStartBtn = new QPushButton(QString::fromUtf8("开始快速全频扫"), fsBox);
     m_fsStartBtn->setToolTip(QString::fromUtf8(
         "下发 cmt_fastscan on=1：遍历频段表全部已填 RFPDK bank 的频段，\n"
-        "按 2.5kHz/步短驻留快采 RSSI，不开 DOUT、不做码流/试解调，数秒扫完"));
+        "按 2.5kHz/步短驻留快采 RSSI，不开 DOUT、不做码流/试解调；\n"
+        "命中峰值点额外驻留 60ms 只采 RSSI 判 OOK，数秒扫完"));
     m_fsStopBtn = new QPushButton(QString::fromUtf8("停止"), fsBox);
     m_fsStopBtn->setEnabled(false);
     connect(m_fsStartBtn, &QPushButton::clicked, this, &Cmt2300Module::onFastScanStart);
@@ -359,11 +360,12 @@ void Cmt2300Module::buildUi()
     fh->addWidget(m_fsState, 1);
     fv->addLayout(fh);
 
-    m_fsTable = new QTableWidget(0, 6, fsBox);
+    m_fsTable = new QTableWidget(0, 7, fsBox);
     m_fsTable->setHorizontalHeaderLabels(QStringList()
         << QString::fromUtf8("频段") << QString::fromUtf8("idx")
         << QString::fromUtf8("峰值频点 MHz") << QString::fromUtf8("峰值 RSSI dBm")
-        << QString::fromUtf8("命中") << QString::fromUtf8("调制 Bank"));
+        << QString::fromUtf8("命中") << QString::fromUtf8("调制 Bank")
+        << QString::fromUtf8("OOK 判据(RSSI)"));
     m_fsTable->horizontalHeader()->setStretchLastSection(true);
     m_fsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_fsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -387,8 +389,10 @@ void Cmt2300Module::buildUi()
         "固定常见频率：主扫描只扫 433.92 / 433.660 / 434.200 / 315.00 四组（不判全频段）。\n"
         "快速全频段扫频(fast-scan 分支)：点「开始快速全频扫」下发 cmt_fastscan on=1，\n"
         "        遍历频段表全部已填 RFPDK bank 的频段，2.5kHz/步短驻留仅快采 RSSI，\n"
-        "        不开 DOUT、不判调制/码流，数秒扫完；ev=fs_band 每频段报峰值，\n"
+        "        不开 DOUT、不做码流/试解调，数秒扫完；ev=fs_band 每频段报峰值，\n"
         "        表格只显示 RSSI 高于命中门限的命中频段，未命中不输出。\n"
+        "        纯 RSSI 判 OOK：命中峰值点额外驻留 60ms 只采 RSSI 序列，套用双峰\n"
+        "        (gap>=6dB) 或大起伏(span>=8dB) 判据给出 OOK + 置信度，不判 FSK/码率。\n"
         "        ev=fs_hit 报命中频点，ev=fs_done 报汇总。命中行浅黄高亮。\n"
         "        配置：选「通道」后扫频；命中行右键 -> 配置到 cmt0/1/2，\n"
         "              按该行精确峰值频点下发 cmt_freq 并驻留 RX。\n"
@@ -1023,6 +1027,18 @@ void Cmt2300Module::onEvFrame(const QJsonObject &obj)
             int thr  = obj.value("thr").toInt(m_fsThrSpin->value());
             if (rssi <= thr) return;
             bool hit = obj.value("hit").toBool();
+            QString ook = obj.value("ook").toString();
+            int ookConf = obj.value("ook_conf").toInt();
+            int gap = obj.value("gap").toInt();
+            int span = obj.value("span").toInt();
+            QString ookText;
+            if (ook == "OOK") {
+                ookText = QString::fromUtf8("OOK · %1%").arg(ookConf);
+            } else if (!ook.isEmpty()) {
+                ookText = QString::fromUtf8("未判 OOK");
+            } else {
+                ookText = QString::fromUtf8("-");
+            }
             int row = m_fsTable->rowCount();
             m_fsTable->insertRow(row);
             QStringList cells;
@@ -1031,21 +1047,39 @@ void Cmt2300Module::onEvFrame(const QJsonObject &obj)
                   << QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3)
                   << QString::number(rssi)
                   << (hit ? QString::fromUtf8("命中") : QString::fromUtf8("过门限"))
-                  << QString::fromUtf8("prof%1").arg(obj.value("prof").toInt());
+                  << QString::fromUtf8("prof%1").arg(obj.value("prof").toInt())
+                  << ookText;
             for (int c = 0; c < cells.size(); ++c)
                 m_fsTable->setItem(row, c, new QTableWidgetItem(cells.at(c)));
             /* 精确频点 Hz 存入 UserRole，供右键配置到 cmt0/1/2 使用 */
             if (QTableWidgetItem *f = m_fsTable->item(row, 2))
                 f->setData(Qt::UserRole, obj.value("freq").toDouble());
+            /* OOK 判据列：纯 RSSI 双峰/起伏，给出置信度与 gap/span 明细 */
+            if (QTableWidgetItem *oi = m_fsTable->item(row, 6)) {
+                oi->setToolTip(ook == "OOK"
+                    ? QString::fromUtf8("纯 RSSI 判据(不开 DOUT)：gap=%1dB, span=%2dB, 置信度 %3%")
+                          .arg(gap).arg(span).arg(ookConf)
+                    : QString::fromUtf8("未达 OOK 判据(恒包络或样本不足)：gap=%1dB, span=%2dB")
+                          .arg(gap).arg(span));
+                if (ook == "OOK") {
+                    QFont fo = oi->font();
+                    fo.setBold(true);
+                    oi->setFont(fo);
+                    oi->setForeground(QBrush(QColor("#b8860b")));
+                }
+            }
             for (int c = 0; c < m_fsTable->columnCount(); ++c) {
                 if (QTableWidgetItem *it = m_fsTable->item(row, c))
                     it->setBackground(QBrush(CMT_HIT_BG));
             }
             m_fsState->setText(QString::fromUtf8(
-                "命中 %1 %2 MHz · %3 dBm · 门限 %4 dBm")
+                "命中 %1 %2 MHz · %3 dBm · 门限 %4 dBm · %5")
                 .arg(obj.value("band").toString())
                 .arg(QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3))
-                .arg(rssi).arg(thr));
+                .arg(rssi).arg(thr)
+                .arg(ook == "OOK"
+                     ? QString::fromUtf8("OOK(%1%)").arg(ookConf)
+                     : QString::fromUtf8("未判 OOK")));
             m_fsTable->scrollToBottom();
         } else if (ev == "fs_hit") {
             appendStatus(QString::fromUtf8(
