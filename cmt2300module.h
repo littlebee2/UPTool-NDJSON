@@ -41,6 +41,7 @@ private slots:
     void onFastScanStart();                      /* 快速全频段扫频（cmt_fastscan on=1） */
     void onFastScanStop();                       /* 停止快速全频段扫频（cmt_fastscan on=0） */
     void onResultContextMenu(const QPoint &pos); /* 锁定结果行右键 -> 配置到 cmt0/1/2 */
+    void onFsResultContextMenu(const QPoint &pos); /* 快速扫频命中行右键 -> 配置到 cmt0/1/2 */
     void onEvFrame(const QJsonObject &obj);
 
 private:
@@ -53,6 +54,7 @@ private:
     void appendStatus(const QString &text);
     int  currentChannel() const;                 /* 当前通道号 0..chnum-1 */
     void configureBandToChannel(int bandIdx, int ch); /* 配置频段 idx 到指定 cmt0/1/2 */
+    void configureFreqToChannel(int freqKhz, int ch); /* 按精确频点配置到指定 cmt0/1/2 */
     int  bandIdxOfRow(int row) const;            /* 锁定结果行对应的频段 idx，失败 -1 */
     bool configureFreq(const QString &action);   /* 按输入频率配置到当前通道，返回是否成功 */
     int  findRowByFreq(double freqHz) const;     /* 找同频行（容差 2.5kHz），没有返回 -1 */
@@ -86,6 +88,7 @@ private:
     QTextEdit    *m_baudLog;
 
     /* 快速全频段扫频面板（fast-scan 分支，只看载波 RSSI，不判调制/码流） */
+    QComboBox    *m_fsChCombo;                   /* 快速扫频目标通道 cmt0/1/2 */
     QPushButton  *m_fsStartBtn;
     QPushButton  *m_fsStopBtn;
     QSpinBox     *m_fsThrSpin;                   /* 命中门限，默认 -60 dBm */

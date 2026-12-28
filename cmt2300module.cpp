@@ -308,10 +308,17 @@ void Cmt2300Module::buildUi()
 
     /* ---- 快速全频段扫频（fast-scan 分支：遍历全部已填 bank，只看 RSSI） ---- */
     QGroupBox *fsBox = new QGroupBox(QString::fromUtf8(
-        " 快速全频段扫频（遍历全部已填频段，仅看载波 RSSI，不判调制/码流） "), pageFast);
+        " 快速全频段扫频（遍历全部已填频段，仅看载波 RSSI；命中行右键配置到 cmt0/1/2） "), pageFast);
     QVBoxLayout *fv = new QVBoxLayout(fsBox);
 
     QHBoxLayout *fh = new QHBoxLayout();
+    fh->addWidget(new QLabel(QString::fromUtf8("通道"), fsBox));
+    m_fsChCombo = new QComboBox(fsBox);
+    for (int c = 0; c < 3; ++c)
+        m_fsChCombo->addItem(QString::fromUtf8("cmt%1").arg(c), c);
+    m_fsChCombo->setToolTip(QString::fromUtf8("快速扫频使用的目标通道；命中行右键可把精确频点配置到任意 cmt0/1/2"));
+    fh->addWidget(m_fsChCombo);
+    fh->addSpacing(8);
     m_fsStartBtn = new QPushButton(QString::fromUtf8("开始快速全频扫"), fsBox);
     m_fsStartBtn->setToolTip(QString::fromUtf8(
         "下发 cmt_fastscan on=1：遍历频段表全部已填 RFPDK bank 的频段，\n"
@@ -360,6 +367,10 @@ void Cmt2300Module::buildUi()
     m_fsTable->horizontalHeader()->setStretchLastSection(true);
     m_fsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_fsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_fsTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_fsTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_fsTable, &QTableWidget::customContextMenuRequested,
+            this, &Cmt2300Module::onFsResultContextMenu);
     m_fsTable->setMaximumHeight(220);
     fv->addWidget(m_fsTable);
     fastLay->addWidget(fsBox);
@@ -379,6 +390,8 @@ void Cmt2300Module::buildUi()
         "        不开 DOUT、不判调制/码流，数秒扫完；ev=fs_band 每频段报峰值，\n"
         "        表格只显示 RSSI 高于命中门限的命中频段，未命中不输出。\n"
         "        ev=fs_hit 报命中频点，ev=fs_done 报汇总。命中行浅黄高亮。\n"
+        "        配置：选「通道」后扫频；命中行右键 -> 配置到 cmt0/1/2，\n"
+        "              按该行精确峰值频点下发 cmt_freq 并驻留 RX。\n"
         "细变频：每组分配 3s（上位机「每组时间」可调），按 2.5kHz/步扫 FH_CHANNEL 0~16\n"
         "        （0~+40kHz 共 17 点，约 176ms/点）；315M 双 bank 前后半程各试一套。\n"
         "锁定：任一点 RSSI > 锁定门限(默认 -30dBm) 即锁定该组，采 200ms DOUT 码流后\n"
@@ -535,6 +548,55 @@ void Cmt2300Module::onResultContextMenu(const QPoint &pos)
         });
     }
     menu.exec(m_resultTable->viewport()->mapToGlobal(pos));
+}
+
+/* 按精确频点(kHz)配置到 cmt0/1/2：下发 cmt_freq，固件选最近 RFPDK bank + FH 微调并驻留 RX */
+void Cmt2300Module::configureFreqToChannel(int freqKhz, int ch)
+{
+    if (freqKhz <= 0) return;
+    if (!ensureConnected()) return;
+    QJsonObject req;
+    req.insert("cmd", "cmt_freq");
+    req.insert("ch", ch);
+    req.insert("freq_khz", freqKhz);
+    QJsonObject r = m_link->request(req, 2000);
+    showResult(r, QString::fromUtf8("cmt_freq(ch=%1,freq_khz=%2)").arg(ch).arg(freqKhz));
+    if (r.value("ok").toBool())
+        appendStatus(QString::fromUtf8("已将精确频点 %1 MHz (%2, CHNL=%3) 配置到 cmt%4，驻留 RX")
+            .arg(r.value("freq_khz").toInt() / 1000.0, 0, 'f', 3)
+            .arg(r.value("name").toString())
+            .arg(r.value("chnl").toInt())
+            .arg(ch));
+    else
+        appendStatus(QString::fromUtf8("配置频点到 cmt%1 失败: %2")
+            .arg(ch).arg(r.value("err").toString()));
+}
+
+void Cmt2300Module::onFsResultContextMenu(const QPoint &pos)
+{
+    int row = m_fsTable->indexAt(pos).row();
+    if (row < 0) return;
+    m_fsTable->selectRow(row);
+    if (!ensureConnected()) return;
+    QTableWidgetItem *freqItem = m_fsTable->item(row, 2);
+    int freqKhz = freqItem
+        ? static_cast<int>(freqItem->data(Qt::UserRole).toDouble() / 1000.0 + 0.5)
+        : 0;
+    if (freqKhz <= 0) {
+        appendStatus(QString::fromUtf8("未能读取该行的精确频点，无法配置"));
+        return;
+    }
+
+    QMenu menu(this);
+    int chnum = m_fsChCombo->count();
+    if (chnum < 1) chnum = 1;
+    for (int ch = 0; ch < chnum; ++ch) {
+        QAction *act = menu.addAction(QString::fromUtf8("配置到 cmt%1").arg(ch));
+        connect(act, &QAction::triggered, this, [this, freqKhz, ch]() {
+            configureFreqToChannel(freqKhz, ch);
+        });
+    }
+    menu.exec(m_fsTable->viewport()->mapToGlobal(pos));
 }
 
 void Cmt2300Module::onChannelChanged(int idx)
@@ -718,10 +780,11 @@ void Cmt2300Module::onFastScanStart()
 {
     if (!ensureConnected()) return;
     m_fsTable->setRowCount(0);
+    int fsCh = m_fsChCombo->currentData().toInt();
     QJsonObject req;
     req.insert("cmd", "cmt_fastscan");
     req.insert("on", 1);
-    req.insert("ch", currentChannel());
+    req.insert("ch", fsCh);
     req.insert("thr", m_fsThrSpin->value());
     req.insert("step_ms", m_fsStepSpin->value());
     req.insert("chnl_max", m_fsChnlSpin->value());
@@ -732,8 +795,8 @@ void Cmt2300Module::onFastScanStart()
         m_fsStartBtn->setEnabled(false);
         m_fsStopBtn->setEnabled(true);
         m_fsState->setText(QString::fromUtf8(
-            "扫频中 · 通道 %1 · 门限 %2 dBm · %3 ms/点 ...")
-            .arg(currentChannel() + 1)
+            "扫频中 · cmt%1 · 门限 %2 dBm · %3 ms/点 ...")
+            .arg(fsCh)
             .arg(m_fsThrSpin->value())
             .arg(m_fsStepSpin->value()));
     } else if (r.value("err").toString() == "busy") {
@@ -971,6 +1034,9 @@ void Cmt2300Module::onEvFrame(const QJsonObject &obj)
                   << QString::fromUtf8("prof%1").arg(obj.value("prof").toInt());
             for (int c = 0; c < cells.size(); ++c)
                 m_fsTable->setItem(row, c, new QTableWidgetItem(cells.at(c)));
+            /* 精确频点 Hz 存入 UserRole，供右键配置到 cmt0/1/2 使用 */
+            if (QTableWidgetItem *f = m_fsTable->item(row, 2))
+                f->setData(Qt::UserRole, obj.value("freq").toDouble());
             for (int c = 0; c < m_fsTable->columnCount(); ++c) {
                 if (QTableWidgetItem *it = m_fsTable->item(row, c))
                     it->setBackground(QBrush(CMT_HIT_BG));
