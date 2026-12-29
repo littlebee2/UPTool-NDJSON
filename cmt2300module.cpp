@@ -323,7 +323,7 @@ void Cmt2300Module::buildUi()
     m_fsStartBtn->setToolTip(QString::fromUtf8(
         "下发 cmt_fastscan on=1：遍历频段表全部已填 RFPDK bank 的频段，\n"
         "按 2.5kHz/步短驻留快采 RSSI，不开 DOUT、不做码流/试解调；\n"
-        "命中峰值点额外驻留 60ms 只采 RSSI 判 OOK，数秒扫完"));
+        "命中峰值点额外驻留 120ms 紧采 raw RSSI 判 OOK，数秒扫完"));
     m_fsStopBtn = new QPushButton(QString::fromUtf8("停止"), fsBox);
     m_fsStopBtn->setEnabled(false);
     connect(m_fsStartBtn, &QPushButton::clicked, this, &Cmt2300Module::onFastScanStart);
@@ -391,8 +391,9 @@ void Cmt2300Module::buildUi()
         "        遍历频段表全部已填 RFPDK bank 的频段，2.5kHz/步短驻留仅快采 RSSI，\n"
         "        不开 DOUT、不做码流/试解调，数秒扫完；ev=fs_band 每频段报峰值，\n"
         "        表格只显示 RSSI 高于命中门限的命中频段，未命中不输出。\n"
-        "        纯 RSSI 判 OOK：命中峰值点额外驻留 60ms 只采 RSSI 序列，套用双峰\n"
-        "        (gap>=6dB) 或大起伏(span>=8dB) 判据给出 OOK + 置信度，不判 FSK/码率。\n"
+        "        纯 RSSI 判 OOK：命中峰值点切到 ASK bank 额外驻留 120ms 紧采 raw RSSI\n"
+        "        (保留无载波低档)，套用双峰(gap>=4dB、两簇各>=5%、簇内<=10dB) 或\n"
+        "        大起伏(span>=6dB) 判据给出 OOK + 置信度，专治漏判；不判 FSK/码率。\n"
         "        ev=fs_hit 报命中频点，ev=fs_done 报汇总。命中行浅黄高亮。\n"
         "        配置：选「通道」后扫频；命中行右键 -> 配置到 cmt0/1/2，\n"
         "              按该行精确峰值频点下发 cmt_freq 并驻留 RX。\n"
