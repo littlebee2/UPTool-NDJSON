@@ -60,7 +60,7 @@ static int cmtBaudOf(const QJsonObject &o)
 Cmt2300Module::Cmt2300Module(SerialLink *link, QWidget *parent)
     : QWidget(parent), m_link(link),
       m_loopScan(false), m_scanRunning(false),
-      m_freqSpin(nullptr), m_freqState(nullptr), m_configuredFreqKhz(0),
+      m_freqSpin(nullptr), m_freqModCombo(nullptr), m_freqState(nullptr), m_configuredFreqKhz(0),
       m_baudStartBtn(nullptr), m_baudStopBtn(nullptr),
       m_baudModeCombo(nullptr), m_baudState(nullptr), m_baudValue(nullptr),
       m_baudTable(nullptr), m_baudLog(nullptr),
@@ -238,11 +238,19 @@ void Cmt2300Module::buildUi()
     m_freqSpin->setSuffix(QString::fromUtf8(" MHz"));
     m_freqSpin->setToolTip(QString::fromUtf8(
         "输入目标频率(MHz)，固件自动匹配最接近的 RFPDK bank 并用 FH_CHANNEL 2.5kHz 步进微调"));
+    m_freqModCombo = new QComboBox(baudBox);
+    m_freqModCombo->addItem(QString::fromUtf8("自动"), QString());
+    m_freqModCombo->addItem(QString::fromUtf8("OOK"), QString("OOK"));
+    m_freqModCombo->addItem(QString::fromUtf8("FSK"), QString("FSK"));
+    m_freqModCombo->setToolTip(QString::fromUtf8(
+        "下发频率时选择解调方式：自动=按频段默认 bank；OOK/FSK=优先选该频段同调制 bank，\n"
+        "没有则用目标频点+最接近同调制 bank 参数合成，保证任意频点都能分别试 OOK/FSK"));
     QPushButton *applyFreqBtn = new QPushButton(QString::fromUtf8("配置频率到通道"), baudBox);
     applyFreqBtn->setToolTip(QString::fromUtf8("下发 cmt_freq，成功驻留 RX 后即可直接测波特率"));
     connect(applyFreqBtn, &QPushButton::clicked, this, &Cmt2300Module::onApplyFreq);
     connect(m_freqSpin, SIGNAL(returnPressed()), this, SLOT(onApplyFreq()));
     f2h->addWidget(m_freqSpin);
+    f2h->addWidget(m_freqModCombo);
     f2h->addWidget(applyFreqBtn);
     f2h->addSpacing(8);
     m_freqState = new QLabel(QString::fromUtf8("未配置"), baudBox);
@@ -310,7 +318,7 @@ void Cmt2300Module::buildUi()
 
     /* ---- 快速全频段扫频（fast-scan 分支：只扫 RSSI 找频率，不判调制） ---- */
     QGroupBox *fsBox = new QGroupBox(QString::fromUtf8(
-        " 快速全频段扫频（纯 RSSI 找峰值频点，不判 FSK/OOK；命中行右键配置到 cmt0/1/2 自行两试） "), pageFast);
+        " 快速全频段扫频（纯 RSSI 找峰值频点；命中行右键可指定 OOK/FSK 配置到 cmt0/1/2） "), pageFast);
     QVBoxLayout *fv = new QVBoxLayout(fsBox);
 
     QHBoxLayout *fh = new QHBoxLayout();
@@ -325,7 +333,8 @@ void Cmt2300Module::buildUi()
     m_fsStartBtn->setToolTip(QString::fromUtf8(
         "下发 cmt_fastscan on=1：遍历频段表全部已填 RFPDK bank 的频段，\n"
         "按 2.5kHz/步短驻留快采 RSSI 找峰值频点，数秒扫完，不判 FSK/OOK。\n"
-        "命中行右键把精确频点配置到 cmt0/1/2 中两个通道，自行分别试 ASK/FSK"));
+        "命中行右键「配置到 cmtN」可选 OOK/FSK 下发：优先该频段同调制 bank，\n"
+        "没有则用目标频点+最接近同调制参数合成，任意频点都能分别试 OOK/FSK"));
     m_fsStopBtn = new QPushButton(QString::fromUtf8("停止"), fsBox);
     m_fsStopBtn->setEnabled(false);
     connect(m_fsStartBtn, &QPushButton::clicked, this, &Cmt2300Module::onFastScanStart);
@@ -394,8 +403,9 @@ void Cmt2300Module::buildUi()
         "        数秒扫完；只找峰值频点，不采 DOUT、不区分 FSK/OOK。\n"
         "        ev=fs_band 每频段报峰值频点，表格只显示 RSSI 高于命中门限的行；\n"
         "        ev=fs_hit 报命中频点，ev=fs_done 报汇总。命中行浅黄高亮。\n"
-        "        调制判别在上位机完成：选「通道」后扫频；命中行右键 -> 配置到 cmt0/1/2，\n"
-        "              把同一精确峰值频点分别配到两个通道，各自用 ASK / FSK bank 尝试。\n"
+        "        调制在上位机选：命中行右键 -> 配置到 cmt0/1/2 -> 选「OOK(ASK)」或「FSK」，\n"
+        "              下发 cmt_freq 带 mod：优先该频段同调制 bank，否则用目标频点+最接近\n"
+        "              同调制 bank 参数合成，任意命中频点都能分别试 OOK / FSK；应答标合成。\n"
         "细变频：每组分配 3s（上位机「每组时间」可调），按 2.5kHz/步扫 FH_CHANNEL 0~16\n"
         "        （0~+40kHz 共 17 点，约 176ms/点）；315M 双 bank 前后半程各试一套。\n"
         "锁定：任一点 RSSI > 锁定门限(默认 -30dBm) 即锁定该组，采 200ms DOUT 码流后\n"
@@ -406,12 +416,13 @@ void Cmt2300Module::buildUi()
         "波特率：固件不上传 baud，只上报 DOUT 脉宽中位数；上位机按 1e6/width_us 估算。\n"
         "结果表：同频(2.5kHz)只保留 RSSI 更强的一条，最多 300 行。\n"
         "DOUT 三通道守望已删除；DOUT 码流分析保留，仅用于锁定后上报脉宽/波特率等观测值。\n"
-        "配置到通道：在「锁定结果」任意一行右键 -> 配置到 cmt0 / cmt1 / cmt2，\n"
-        "            下发 cmt_apply 将该行所属频段写入 6-bank 并驻留 RX。\n"
+        "配置到通道：在「锁定结果」任意一行右键 -> 配置到 cmt0 / cmt1 / cmt2 -> 自动/OOK/FSK，\n"
+        "            下发 cmt_apply(带 mod) 将该行所属频段写入 6-bank 并驻留 RX。\n"
         "独立波特率识别：切到「曼彻斯特波特率」页，「开始找波特率」是独立功能（未合并到扫描），\n"
         "                打开后请持续按按键，固件按曼彻斯特波形 T/2 与 T 双簇反推码元速率，连续 2 次一致才认定。\n"
-        "频率配置：输入 MHz 并点「配置频率到通道」(cmt_freq)，固件自动选最近 RFPDK bank +\n"
-        "          FH_CHANNEL 2.5kHz 微调并驻留 RX；选「按上方配置频率直接检测」可一步测波特率。\n"
+        "频率配置：输入 MHz、选调制(自动/OOK/FSK)并点「配置频率到通道」(cmt_freq)，\n"
+        "          固件按最近 RFPDK bank + FH_CHANNEL 2.5kHz 微调并驻留 RX；\n"
+        "          选「按上方配置频率直接检测」可一步测波特率。\n"
         "提示: 射频前端滤波/匹配需覆盖目标频段，近距离影响较小。完整收发日志见「串口配置」模块。"));
     iv->addWidget(m_info);
     infoLay->addWidget(infoBox);
@@ -509,7 +520,7 @@ int Cmt2300Module::bandIdxOfRow(int row) const
     return -1;
 }
 
-void Cmt2300Module::configureBandToChannel(int bandIdx, int ch)
+void Cmt2300Module::configureBandToChannel(int bandIdx, int ch, const QString &mod)
 {
     if (bandIdx < 0) {
         appendStatus(QString::fromUtf8("未能确定该行的频段 idx，请先在 「应答/说明」 查看 cmt_bands 应答"));
@@ -520,13 +531,16 @@ void Cmt2300Module::configureBandToChannel(int bandIdx, int ch)
     req.insert("cmd", "cmt_apply");
     req.insert("ch", ch);
     req.insert("band", bandIdx);
+    if (!mod.isEmpty()) req.insert("mod", mod);
     QJsonObject r = m_link->request(req, 2000);
-    showResult(r, QString::fromUtf8("cmt_apply(ch=%1,band=%2)").arg(ch).arg(bandIdx));
+    showResult(r, QString::fromUtf8("cmt_apply(ch=%1,band=%2,mod=%3)")
+        .arg(ch).arg(bandIdx).arg(mod.isEmpty() ? QString::fromUtf8("自动") : mod));
     if (r.value("ok").toBool())
-        appendStatus(QString::fromUtf8("已将频段 idx=%1 (%2 / %3) 配置到 cmt%4，驻留 RX")
+        appendStatus(QString::fromUtf8("已将频段 idx=%1 (%2 / %3%4) 配置到 cmt%5，驻留 RX")
             .arg(bandIdx)
             .arg(r.value("name").toString())
             .arg(r.value("mod").toString())
+            .arg(r.value("synth").toBool() ? QString::fromUtf8("，合成 bank") : QString())
             .arg(ch));
     else
         appendStatus(QString::fromUtf8("配置到 cmt%1 失败: %2")
@@ -546,16 +560,23 @@ void Cmt2300Module::onResultContextMenu(const QPoint &pos)
     int chnum = m_chCombo->count();
     if (chnum < 1) chnum = 1;
     for (int ch = 0; ch < chnum; ++ch) {
-        QAction *act = menu.addAction(QString::fromUtf8("配置到 cmt%1").arg(ch));
-        connect(act, &QAction::triggered, this, [this, bandIdx, ch]() {
-            configureBandToChannel(bandIdx, ch);
-        });
+        QMenu *sub = menu.addMenu(QString::fromUtf8("配置到 cmt%1").arg(ch));
+        const struct { const char *label; const char *mod; } mods[] = {
+            { "自动（按频段默认）", "" }, { "OOK（ASK）", "OOK" }, { "FSK", "FSK" }
+        };
+        for (const auto &m : mods) {
+            QAction *act = sub->addAction(QString::fromUtf8(m.label));
+            QString mod = QString::fromUtf8(m.mod);
+            connect(act, &QAction::triggered, this, [this, bandIdx, ch, mod]() {
+                configureBandToChannel(bandIdx, ch, mod);
+            });
+        }
     }
     menu.exec(m_resultTable->viewport()->mapToGlobal(pos));
 }
 
 /* 按精确频点(kHz)配置到 cmt0/1/2：下发 cmt_freq，固件选最近 RFPDK bank + FH 微调并驻留 RX */
-void Cmt2300Module::configureFreqToChannel(int freqKhz, int ch)
+void Cmt2300Module::configureFreqToChannel(int freqKhz, int ch, const QString &mod)
 {
     if (freqKhz <= 0) return;
     if (!ensureConnected()) return;
@@ -563,13 +584,17 @@ void Cmt2300Module::configureFreqToChannel(int freqKhz, int ch)
     req.insert("cmd", "cmt_freq");
     req.insert("ch", ch);
     req.insert("freq_khz", freqKhz);
+    if (!mod.isEmpty()) req.insert("mod", mod);
     QJsonObject r = m_link->request(req, 2000);
-    showResult(r, QString::fromUtf8("cmt_freq(ch=%1,freq_khz=%2)").arg(ch).arg(freqKhz));
+    showResult(r, QString::fromUtf8("cmt_freq(ch=%1,freq_khz=%2,mod=%3)")
+        .arg(ch).arg(freqKhz).arg(mod.isEmpty() ? QString::fromUtf8("自动") : mod));
     if (r.value("ok").toBool())
-        appendStatus(QString::fromUtf8("已将精确频点 %1 MHz (%2, CHNL=%3) 配置到 cmt%4，驻留 RX")
+        appendStatus(QString::fromUtf8("已将精确频点 %1 MHz (%2 / %3, CHNL=%4%5) 配置到 cmt%6，驻留 RX")
             .arg(r.value("freq_khz").toInt() / 1000.0, 0, 'f', 3)
             .arg(r.value("name").toString())
+            .arg(r.value("mod").toString())
             .arg(r.value("chnl").toInt())
+            .arg(r.value("synth").toBool() ? QString::fromUtf8("，合成 bank") : QString())
             .arg(ch));
     else
         appendStatus(QString::fromUtf8("配置频点到 cmt%1 失败: %2")
@@ -595,10 +620,17 @@ void Cmt2300Module::onFsResultContextMenu(const QPoint &pos)
     int chnum = m_fsChCombo->count();
     if (chnum < 1) chnum = 1;
     for (int ch = 0; ch < chnum; ++ch) {
-        QAction *act = menu.addAction(QString::fromUtf8("配置到 cmt%1").arg(ch));
-        connect(act, &QAction::triggered, this, [this, freqKhz, ch]() {
-            configureFreqToChannel(freqKhz, ch);
-        });
+        QMenu *sub = menu.addMenu(QString::fromUtf8("配置到 cmt%1").arg(ch));
+        const struct { const char *label; const char *mod; } mods[] = {
+            { "自动（按频段默认）", "" }, { "OOK（ASK）", "OOK" }, { "FSK", "FSK" }
+        };
+        for (const auto &m : mods) {
+            QAction *act = sub->addAction(QString::fromUtf8(m.label));
+            QString mod = QString::fromUtf8(m.mod);
+            connect(act, &QAction::triggered, this, [this, freqKhz, ch, mod]() {
+                configureFreqToChannel(freqKhz, ch, mod);
+            });
+        }
     }
     menu.exec(m_fsTable->viewport()->mapToGlobal(pos));
 }
@@ -694,24 +726,30 @@ bool Cmt2300Module::configureFreq(const QString &action)
     req.insert("cmd", "cmt_freq");
     req.insert("ch", currentChannel());
     req.insert("freq_khz", static_cast<int>(m_freqSpin->value() * 1000.0 + 0.5));
+    QString mod = m_freqModCombo->currentData().toString();
+    if (!mod.isEmpty()) req.insert("mod", mod);
     QJsonObject r = m_link->request(req, 2000);
     showResult(r, action);
     if (r.value("ok").toBool()) {
         int actual = r.value("freq_khz").toInt();
         int diff = r.value("diff_khz").toInt();
+        bool synth = r.value("synth").toBool();
         m_configuredFreqKhz = actual;
         m_freqState->setText(QString::fromUtf8(
-            "实际 %1 MHz · %2 · CHNL %3 · %4（偏差 %5 kHz）")
+            "实际 %1 MHz · %2 · CHNL %3 · %4%5（偏差 %6 kHz）")
             .arg(actual / 1000.0, 0, 'f', 3)
             .arg(r.value("name").toString())
             .arg(r.value("chnl").toInt())
             .arg(r.value("mod").toString())
+            .arg(synth ? QString::fromUtf8("(合成)") : QString())
             .arg(diff >= 0 ? QString("+%1").arg(diff) : QString::number(diff)));
         m_freqState->setStyleSheet("color:#16803a;");
-        appendStatus(QString::fromUtf8("频率已配置到通道 %1：%2 MHz（%3，偏差 %4 kHz）")
+        appendStatus(QString::fromUtf8("频率已配置到通道 %1：%2 MHz（%3 / %4%5，偏差 %6 kHz）")
             .arg(currentChannel() + 1)
             .arg(actual / 1000.0, 0, 'f', 3)
             .arg(r.value("name").toString())
+            .arg(r.value("mod").toString())
+            .arg(synth ? QString::fromUtf8("，合成 bank") : QString())
             .arg(diff));
         return true;
     }

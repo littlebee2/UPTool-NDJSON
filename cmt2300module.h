@@ -54,8 +54,8 @@ private:
     void addResultRow(const QJsonObject &o);
     void appendStatus(const QString &text);
     int  currentChannel() const;                 /* 当前通道号 0..chnum-1 */
-    void configureBandToChannel(int bandIdx, int ch); /* 配置频段 idx 到指定 cmt0/1/2 */
-    void configureFreqToChannel(int freqKhz, int ch); /* 按精确频点配置到指定 cmt0/1/2 */
+    void configureBandToChannel(int bandIdx, int ch, const QString &mod); /* 配置频段 idx 到指定 cmt0/1/2（可选 OOK/FSK） */
+    void configureFreqToChannel(int freqKhz, int ch, const QString &mod); /* 按精确频点配置到指定 cmt0/1/2（可选 OOK/FSK） */
     int  bandIdxOfRow(int row) const;            /* 锁定结果行对应的频段 idx，失败 -1 */
     bool configureFreq(const QString &action);   /* 按输入频率配置到当前通道，返回是否成功 */
     int  findRowByFreq(double freqHz) const;     /* 找同频行（容差 2.5kHz），没有返回 -1 */
@@ -78,6 +78,7 @@ private:
 
     /* 独立 Manchester 波特率识别面板（与常见频率扫描分离，后续再合并） */
     QDoubleSpinBox *m_freqSpin;                  /* 手动配置频率 MHz（与扫描分离） */
+    QComboBox      *m_freqModCombo;              /* 频率下发调制选择：自动 / OOK / FSK */
     QLabel         *m_freqState;
     int             m_configuredFreqKhz;         /* 最近一次成功配置的实际频率 kHz */
     QPushButton  *m_baudStartBtn;
