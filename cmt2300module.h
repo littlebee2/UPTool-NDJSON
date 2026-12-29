@@ -4,6 +4,25 @@
 #include <QWidget>
 #include <QJsonObject>
 #include <QMap>
+#include <QVector>
+#include <QString>
+
+/* 快速扫频命中波方波显示：按「边沿后电平 + 各段脉宽」自绘真实 DOUT 波形 */
+class FsWaveWidget : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit FsWaveWidget(QWidget *parent = nullptr);
+    void setWave(const QVector<int> &widths, const QString &levels,
+                 const QString &caption);
+    void clear();
+protected:
+    void paintEvent(QPaintEvent *e) override;
+private:
+    QVector<int> m_widths;
+    QString      m_levels;
+    QString      m_caption;
+};
 
 class SerialLink;
 class QComboBox;
@@ -42,6 +61,7 @@ private slots:
     void onFastScanStop();                       /* 停止快速全频段扫频（cmt_fastscan on=0） */
     void onResultContextMenu(const QPoint &pos); /* 锁定结果行右键 -> 配置到 cmt0/1/2 */
     void onFsResultContextMenu(const QPoint &pos); /* 快速扫频命中行右键 -> 配置到 cmt0/1/2 */
+    void onFsRowSelected(int row, int col);       /* 快速扫频命中行选中 -> 回放该行波形 */
     void onEvFrame(const QJsonObject &obj);
 
 private:
@@ -96,7 +116,14 @@ private:
     QSpinBox     *m_fsChnlSpin;                  /* 每频段向上扫 FH_CHANNEL 数，默认 16 */
     QLabel       *m_fsState;
     QTableWidget *m_fsTable;
+    FsWaveWidget *m_fsWave;                      /* 命中行 DOUT 方波显示 */
     bool          m_fsRunning;
+    struct FsWaveData {
+        QVector<int> widths;
+        QString      levels;
+        QString      caption;
+    };
+    QMap<int, FsWaveData> m_fsWaves;             /* 快速扫频表行号 -> 波形数据 */
 };
 
 #endif // CMT2300MODULE_H

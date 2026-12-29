@@ -3,6 +3,8 @@
 
 #include <QBrush>
 #include <QCheckBox>
+#include <QPainter>
+#include <QPen>
 #include <QColor>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -64,7 +66,7 @@ Cmt2300Module::Cmt2300Module(SerialLink *link, QWidget *parent)
       m_baudTable(nullptr), m_baudLog(nullptr),
       m_fsStartBtn(nullptr), m_fsStopBtn(nullptr), m_fsThrSpin(nullptr),
       m_fsStepSpin(nullptr), m_fsChnlSpin(nullptr), m_fsState(nullptr),
-      m_fsTable(nullptr), m_fsRunning(false)
+      m_fsTable(nullptr), m_fsWave(nullptr), m_fsRunning(false)
 {
     buildUi();
     connect(m_link, &SerialLink::evFrame, this, &Cmt2300Module::onEvFrame);
@@ -308,7 +310,7 @@ void Cmt2300Module::buildUi()
 
     /* ---- 快速全频段扫频（fast-scan 分支：遍历全部已填 bank，只看 RSSI） ---- */
     QGroupBox *fsBox = new QGroupBox(QString::fromUtf8(
-        " 快速全频段扫频（遍历全部已填频段，纯 RSSI 判 OOK；命中行右键配置到 cmt0/1/2） "), pageFast);
+        " 快速全频段扫频（命中后 ASK/FSK 双 bank 试解调 + DOUT 波形；命中行右键配置到 cmt0/1/2） "), pageFast);
     QVBoxLayout *fv = new QVBoxLayout(fsBox);
 
     QHBoxLayout *fh = new QHBoxLayout();
@@ -322,8 +324,8 @@ void Cmt2300Module::buildUi()
     m_fsStartBtn = new QPushButton(QString::fromUtf8("开始快速全频扫"), fsBox);
     m_fsStartBtn->setToolTip(QString::fromUtf8(
         "下发 cmt_fastscan on=1：遍历频段表全部已填 RFPDK bank 的频段，\n"
-        "按 2.5kHz/步短驻留快采 RSSI，不开 DOUT、不做码流/试解调；\n"
-        "命中峰值点额外驻留 120ms 紧采 raw RSSI 判 OOK，数秒扫完"));
+        "按 2.5kHz/步短驻留快采 RSSI 找载波；命中后对该频段每套 bank 开 DOUT\n"
+        "试解调 120ms 比码流得分判 OOK/FSK，并上报真实波形供下方显示"));
     m_fsStopBtn = new QPushButton(QString::fromUtf8("停止"), fsBox);
     m_fsStopBtn->setEnabled(false);
     connect(m_fsStartBtn, &QPushButton::clicked, this, &Cmt2300Module::onFastScanStart);
@@ -360,12 +362,12 @@ void Cmt2300Module::buildUi()
     fh->addWidget(m_fsState, 1);
     fv->addLayout(fh);
 
-    m_fsTable = new QTableWidget(0, 7, fsBox);
+    m_fsTable = new QTableWidget(0, 8, fsBox);
     m_fsTable->setHorizontalHeaderLabels(QStringList()
         << QString::fromUtf8("频段") << QString::fromUtf8("idx")
         << QString::fromUtf8("峰值频点 MHz") << QString::fromUtf8("峰值 RSSI dBm")
-        << QString::fromUtf8("命中") << QString::fromUtf8("调制 Bank")
-        << QString::fromUtf8("OOK 判据(RSSI)"));
+        << QString::fromUtf8("命中") << QString::fromUtf8("调制")
+        << QString::fromUtf8("置信度") << QString::fromUtf8("码率/脉宽"));
     m_fsTable->horizontalHeader()->setStretchLastSection(true);
     m_fsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_fsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -373,8 +375,13 @@ void Cmt2300Module::buildUi()
     m_fsTable->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_fsTable, &QTableWidget::customContextMenuRequested,
             this, &Cmt2300Module::onFsResultContextMenu);
-    m_fsTable->setMaximumHeight(220);
+    connect(m_fsTable, &QTableWidget::cellClicked,
+            this, &Cmt2300Module::onFsRowSelected);
+    m_fsTable->setMaximumHeight(210);
     fv->addWidget(m_fsTable);
+
+    m_fsWave = new FsWaveWidget(fsBox);
+    fv->addWidget(m_fsWave);
     fastLay->addWidget(fsBox);
     fastLay->addStretch();
 
@@ -388,12 +395,13 @@ void Cmt2300Module::buildUi()
     m_info->setPlainText(QString::fromUtf8(
         "固定常见频率：主扫描只扫 433.92 / 433.660 / 434.200 / 315.00 四组（不判全频段）。\n"
         "快速全频段扫频(fast-scan 分支)：点「开始快速全频扫」下发 cmt_fastscan on=1，\n"
-        "        遍历频段表全部已填 RFPDK bank 的频段，2.5kHz/步短驻留仅快采 RSSI，\n"
-        "        不开 DOUT、不做码流/试解调，数秒扫完；ev=fs_band 每频段报峰值，\n"
-        "        表格只显示 RSSI 高于命中门限的命中频段，未命中不输出。\n"
-        "        纯 RSSI 判 OOK：命中峰值点切到 ASK bank 额外驻留 120ms 紧采 raw RSSI\n"
-        "        (保留无载波低档)，套用双峰(gap>=4dB、两簇各>=5%、簇内<=10dB) 或\n"
-        "        大起伏(span>=6dB) 判据给出 OOK + 置信度，专治漏判；不判 FSK/码率。\n"
+        "        遍历频段表全部已填 RFPDK bank 的频段，2.5kHz/步短驻留快采 RSSI，\n"
+        "        数秒扫完；ev=fs_band 每频段报峰值，表格只显示 RSSI 高于命中门限的行。\n"
+        "        命中后双 bank 试解调：对该频段每套 ASK/FSK bank 整组写 6-bank，\n"
+        "        开 DOUT 驻留 120ms 采码流脉宽，连续 >=8 对满足 1x/2x/0.5x 才得分；\n"
+        "        交叉比较 ask/fsk 得分判 OOK/FSK(仅一侧出码流 conf85，差值>20 conf70，\n"
+        "        都无码流则 CW/UNKNOWN)，并把胜出 bank 的真实 DOUT 波形(pw/lv)上报。\n"
+        "        点命中行可在下方「DOUT 波形」区看到真实方波；状态码率/脉宽同时列出。\n"
         "        ev=fs_hit 报命中频点，ev=fs_done 报汇总。命中行浅黄高亮。\n"
         "        配置：选「通道」后扫频；命中行右键 -> 配置到 cmt0/1/2，\n"
         "              按该行精确峰值频点下发 cmt_freq 并驻留 RX。\n"
@@ -604,6 +612,15 @@ void Cmt2300Module::onFsResultContextMenu(const QPoint &pos)
     menu.exec(m_fsTable->viewport()->mapToGlobal(pos));
 }
 
+void Cmt2300Module::onFsRowSelected(int row, int col)
+{
+    (void)col;
+    if (m_fsWaves.contains(row)) {
+        const FsWaveData &wd = m_fsWaves.value(row);
+        m_fsWave->setWave(wd.widths, wd.levels, wd.caption);
+    }
+}
+
 void Cmt2300Module::onChannelChanged(int idx)
 {
     (void)idx;
@@ -785,6 +802,8 @@ void Cmt2300Module::onFastScanStart()
 {
     if (!ensureConnected()) return;
     m_fsTable->setRowCount(0);
+    m_fsWaves.clear();
+    m_fsWave->clear();
     int fsCh = m_fsChCombo->currentData().toInt();
     QJsonObject req;
     req.insert("cmd", "cmt_fastscan");
@@ -1028,18 +1047,19 @@ void Cmt2300Module::onEvFrame(const QJsonObject &obj)
             int thr  = obj.value("thr").toInt(m_fsThrSpin->value());
             if (rssi <= thr) return;
             bool hit = obj.value("hit").toBool();
-            QString ook = obj.value("ook").toString();
-            int ookConf = obj.value("ook_conf").toInt();
-            int gap = obj.value("gap").toInt();
-            int span = obj.value("span").toInt();
-            QString ookText;
-            if (ook == "OOK") {
-                ookText = QString::fromUtf8("OOK · %1%").arg(ookConf);
-            } else if (!ook.isEmpty()) {
-                ookText = QString::fromUtf8("未判 OOK");
-            } else {
-                ookText = QString::fromUtf8("-");
-            }
+            QString mod = obj.value("mod").toString();
+            QString why = obj.value("why").toString();
+            int conf = obj.value("conf").toInt();
+            int ask  = obj.value("ask").toInt();
+            int fsk  = obj.value("fsk").toInt();
+            int baud = obj.value("baud").toInt();
+            int width = obj.value("width").toInt();
+            QString modText = mod.isEmpty() ? QString::fromUtf8("-")
+                                            : QString::fromUtf8("%1 · %2%").arg(mod).arg(conf);
+            QString rateText = (baud > 0)
+                ? QString::fromUtf8("≈%1 bps / %2us").arg(baud).arg(width)
+                : QString::fromUtf8("-");
+
             int row = m_fsTable->rowCount();
             m_fsTable->insertRow(row);
             QStringList cells;
@@ -1048,39 +1068,50 @@ void Cmt2300Module::onEvFrame(const QJsonObject &obj)
                   << QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3)
                   << QString::number(rssi)
                   << (hit ? QString::fromUtf8("命中") : QString::fromUtf8("过门限"))
-                  << QString::fromUtf8("prof%1").arg(obj.value("prof").toInt())
-                  << ookText;
+                  << modText
+                  << QString::number(conf)
+                  << rateText;
             for (int c = 0; c < cells.size(); ++c)
                 m_fsTable->setItem(row, c, new QTableWidgetItem(cells.at(c)));
             /* 精确频点 Hz 存入 UserRole，供右键配置到 cmt0/1/2 使用 */
             if (QTableWidgetItem *f = m_fsTable->item(row, 2))
                 f->setData(Qt::UserRole, obj.value("freq").toDouble());
-            /* OOK 判据列：纯 RSSI 双峰/起伏，给出置信度与 gap/span 明细 */
-            if (QTableWidgetItem *oi = m_fsTable->item(row, 6)) {
-                oi->setToolTip(ook == "OOK"
-                    ? QString::fromUtf8("纯 RSSI 判据(不开 DOUT)：gap=%1dB, span=%2dB, 置信度 %3%")
-                          .arg(gap).arg(span).arg(ookConf)
-                    : QString::fromUtf8("未达 OOK 判据(恒包络或样本不足)：gap=%1dB, span=%2dB")
-                          .arg(gap).arg(span));
-                if (ook == "OOK") {
-                    QFont fo = oi->font();
+            /* 调制列明细：ASK/FSK 双 bank 试解调得分与依据 */
+            if (QTableWidgetItem *mi = m_fsTable->item(row, 5)) {
+                mi->setToolTip(QString::fromUtf8(
+                    "ASK/FSK 双 bank 试解调：ask=%1, fsk=%2, 依据=%3, 置信度=%4%")
+                    .arg(ask).arg(fsk).arg(why).arg(conf));
+                if (mod == "OOK" || mod == "FSK") {
+                    QFont fo = mi->font();
                     fo.setBold(true);
-                    oi->setFont(fo);
-                    oi->setForeground(QBrush(QColor("#b8860b")));
+                    mi->setFont(fo);
+                    mi->setForeground(QBrush(QColor("#0F6E56")));
                 }
             }
             for (int c = 0; c < m_fsTable->columnCount(); ++c) {
                 if (QTableWidgetItem *it = m_fsTable->item(row, c))
                     it->setBackground(QBrush(CMT_HIT_BG));
             }
+            /* 保存波形：pw[] 各段脉宽(us) + lv 电平串，点行回放 */
+            FsWaveData wd;
+            QJsonArray pw = obj.value("pw").toArray();
+            for (int k = 0; k < pw.size(); ++k) wd.widths.append(pw.at(k).toInt());
+            wd.levels = obj.value("lv").toString();
+            wd.caption = QString::fromUtf8(
+                "%1 %2 MHz · %3 dBm · %4 · ask=%5 fsk=%6 · %7")
+                .arg(obj.value("band").toString())
+                .arg(QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3))
+                .arg(rssi).arg(modText).arg(ask).arg(fsk).arg(rateText);
+            m_fsWaves.insert(row, wd);
+            if (row == 0 || m_fsTable->currentRow() < 0) {
+                m_fsTable->selectRow(row);
+                m_fsWave->setWave(wd.widths, wd.levels, wd.caption);
+            }
             m_fsState->setText(QString::fromUtf8(
                 "命中 %1 %2 MHz · %3 dBm · 门限 %4 dBm · %5")
                 .arg(obj.value("band").toString())
                 .arg(QString::number(obj.value("freq").toDouble() / 1e6, 'f', 3))
-                .arg(rssi).arg(thr)
-                .arg(ook == "OOK"
-                     ? QString::fromUtf8("OOK(%1%)").arg(ookConf)
-                     : QString::fromUtf8("未判 OOK")));
+                .arg(rssi).arg(thr).arg(modText));
             m_fsTable->scrollToBottom();
         } else if (ev == "fs_hit") {
             appendStatus(QString::fromUtf8(
@@ -1226,5 +1257,85 @@ void Cmt2300Module::onEvFrame(const QJsonObject &obj)
         else if (!m_hits.isEmpty())
             appendStatus(QString::fromUtf8("已记录 %1 个锁定频段，可在「锁定结果」行上右键配置到 cmt0/1/2")
                              .arg(m_hits.size()));
+    }
+}
+
+/* ============================================================
+ * FsWaveWidget：按「边沿后电平 + 各段脉宽」自绘 DOUT 方波
+ * ============================================================ */
+FsWaveWidget::FsWaveWidget(QWidget *parent)
+    : QWidget(parent)
+{
+    setMinimumHeight(110);
+    setAutoFillBackground(true);
+    QPalette p = palette();
+    p.setColor(QPalette::Window, QColor("#FAFAFA"));
+    setPalette(p);
+}
+
+void FsWaveWidget::setWave(const QVector<int> &widths, const QString &levels,
+                           const QString &caption)
+{
+    m_widths = widths;
+    m_levels = levels;
+    m_caption = caption;
+    update();
+}
+
+void FsWaveWidget::clear()
+{
+    m_widths.clear();
+    m_levels.clear();
+    m_caption.clear();
+    update();
+}
+
+void FsWaveWidget::paintEvent(QPaintEvent *e)
+{
+    QWidget::paintEvent(e);
+    QPainter p(this);
+    QRect r = rect().adjusted(8, 22, -8, -8);
+
+    if (m_widths.isEmpty() || m_levels.size() < m_widths.size()) {
+        p.setPen(QColor("#999999"));
+        p.drawText(rect(), Qt::AlignCenter,
+                   QString::fromUtf8("命中行后点此行查看 DOUT 真实波形"));
+        return;
+    }
+    p.setPen(QColor("#333333"));
+    p.drawText(8, 14, m_caption);
+
+    /* 总时长归一化到控件宽度；电平高/低两档 */
+    double total = 0.0;
+    for (int i = 0; i < m_widths.size(); ++i) total += m_widths.at(i);
+    if (total <= 0.0) return;
+
+    const int yHigh = r.top() + 6;
+    const int yLow  = r.bottom() - 6;
+    int n = m_widths.size();
+    if (n > m_levels.size()) n = m_levels.size();
+
+    /* 网格中线 */
+    p.setPen(QPen(QColor("#E0E0E0"), 1, Qt::DashLine));
+    p.drawLine(r.left(), (yHigh + yLow) / 2, r.right(), (yHigh + yLow) / 2);
+
+    /* 画阶梯波：第 i 段电平 levels[i]，持续 widths[i] us */
+    p.setPen(QPen(QColor("#0F6E56"), 2));
+    double x = r.left();
+    int curLv = (m_levels.at(0) != '0') ? 1 : 0;
+    int yCur = curLv ? yHigh : yLow;
+    for (int i = 0; i < n; ++i) {
+        double segW = (double)m_widths.at(i) / total * r.width();
+        double xNext = x + segW;
+        int lv = (m_levels.at(i) != '0') ? 1 : 0;
+        int yLv = lv ? yHigh : yLow;
+        if (lv != curLv) {
+            p.drawLine(QPointF(x, yCur), QPointF(x, yLv));
+            curLv = lv;
+            yCur = yLv;
+        }
+        p.drawLine(QPointF(x, yCur), QPointF(xNext, yCur));
+        x = xNext;
+        if (x >= r.right()) break;
     }
 }
