@@ -1,4 +1,5 @@
 #include "seriallink.h"
+#include "darktheme.h"
 
 #include <QDateTime>
 #include <QEventLoop>
@@ -38,13 +39,13 @@ QString SerialLink::ts()
 
 QString SerialLink::colorOf(const QString &level)
 {
-    if (level == "TX")   return "#1a5fb4";
-    if (level == "RSP")  return "#16803a";
-    if (level == "EV")   return "#a34700";
-    if (level == "ERR" || level == "FAIL") return "#c00000";
-    if (level == "PASS") return "#16803a";
-    if (level == "RAW" || level == "MSG") return "#888888";
-    return "#333333";
+    if (level == "TX")   return QString::fromUtf8(DarkTheme::TX);
+    if (level == "RSP")  return QString::fromUtf8(DarkTheme::RSP);
+    if (level == "EV")   return QString::fromUtf8(DarkTheme::EV);
+    if (level == "ERR" || level == "FAIL") return QString::fromUtf8(DarkTheme::ERR);
+    if (level == "PASS") return QString::fromUtf8(DarkTheme::OK);
+    if (level == "RAW" || level == "MSG") return QString::fromUtf8(DarkTheme::TEXT_DIM);
+    return QString::fromUtf8(DarkTheme::TEXT);
 }
 
 void SerialLink::log(const QString &level, const QString &text)

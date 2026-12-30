@@ -1,5 +1,6 @@
 #include "serialmodule.h"
 #include "seriallink.h"
+#include "darktheme.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -76,7 +77,7 @@ void SerialModule::buildUi()
     m_connBtn = new QPushButton(QString::fromUtf8("连接"), connBox);
     m_connBtn->setFixedWidth(84);
     m_stateLbl = new QLabel(QString::fromUtf8("● 未连接"), connBox);
-    m_stateLbl->setStyleSheet("color:#c00000; font-weight:bold;");
+    m_stateLbl->setStyleSheet("color:#f87171; font-weight:bold;");
 
     g->addWidget(new QLabel(QString::fromUtf8("串口:")), 0, 0);
     g->addWidget(m_portCombo, 0, 1);
@@ -94,7 +95,7 @@ void SerialModule::buildUi()
     m_pollSpin->setValue(m_link->pollMs());
     m_pollSpin->setSuffix(" ms");
     m_pollLbl = new QLabel(connBox);
-    m_pollLbl->setStyleSheet("color:#666666;");
+    m_pollLbl->setStyleSheet("color:#8b91a0;");
     g->addWidget(m_autoPollChk, 1, 0, 1, 2);
     g->addWidget(m_pollSpin, 1, 3);
     g->addWidget(m_pollLbl, 1, 4, 1, 3);
@@ -146,8 +147,8 @@ void SerialModule::buildUi()
 
     QGroupBox *statBox = new QGroupBox(QString::fromUtf8(" 状态 "), this);
     QGridLayout *sg = new QGridLayout(statBox);
-    m_passLbl = new QLabel("0");   m_passLbl->setStyleSheet("color:#16803a; font-weight:bold;");
-    m_failLbl = new QLabel("0");   m_failLbl->setStyleSheet("color:#c00000; font-weight:bold;");
+    m_passLbl = new QLabel("0");   m_passLbl->setStyleSheet("color:#4ade80; font-weight:bold;");
+    m_failLbl = new QLabel("0");   m_failLbl->setStyleSheet("color:#f87171; font-weight:bold;");
     m_evLbl   = new QLabel("0");
     m_profileLbl = new QLabel("?");
     const char *keys[] = {"PASS:", "FAIL:", "事件帧 [EV]:", "当前 profile:"};
@@ -157,7 +158,7 @@ void SerialModule::buildUi()
         sg->addWidget(vals[i], i, 1);
     }
     QLabel *dtr = new QLabel(QString::fromUtf8("DTR=0  RTS=0"));
-    dtr->setStyleSheet("color:#16803a;");
+    dtr->setStyleSheet("color:#4ade80;");
     sg->addWidget(dtr, 4, 0, 1, 2);
     mid->addWidget(statBox, 0);
     root->addLayout(mid);
@@ -231,10 +232,10 @@ void SerialModule::onConnectionChanged(bool connected, const QString &port)
     m_connBtn->setText(connected ? QString::fromUtf8("断开") : QString::fromUtf8("连接"));
     if (connected) {
         m_stateLbl->setText(QString::fromUtf8("● 已连接 %1").arg(port));
-        m_stateLbl->setStyleSheet("color:#16803a; font-weight:bold;");
+        m_stateLbl->setStyleSheet("color:#4ade80; font-weight:bold;");
     } else {
         m_stateLbl->setText(QString::fromUtf8("● 未连接"));
-        m_stateLbl->setStyleSheet("color:#c00000; font-weight:bold;");
+        m_stateLbl->setStyleSheet("color:#f87171; font-weight:bold;");
     }
 }
 

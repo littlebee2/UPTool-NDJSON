@@ -13,7 +13,7 @@ endif()
 find_package(Qt5 5.14 REQUIRED COMPONENTS Widgets SerialPort)
 
 add_executable(uart1_json_qt
-    main.cpp
+    main.cpp       darktheme.h
     mainwindow.h   mainwindow.cpp
     seriallink.h   seriallink.cpp
     serialmodule.h serialmodule.cpp

@@ -30,17 +30,12 @@ void MainWindow::buildUi()
     QWidget *center = new QWidget(this);
     setCentralWidget(center);
     QHBoxLayout *root = new QHBoxLayout(center);
-    root->setContentsMargins(6, 6, 6, 6);
-    root->setSpacing(6);
+    root->setContentsMargins(10, 10, 10, 10);
+    root->setSpacing(10);
 
-    /* 左侧导航 ListWidget */
+    /* 左侧导航 ListWidget（样式由全局暗黑主题接管） */
     m_nav = new QListWidget(center);
-    m_nav->setFixedWidth(168);
-    m_nav->setStyleSheet(
-        "QListWidget { font-size: 13px; outline: 0; }"
-        "QListWidget::item { padding: 10px 8px; border-radius: 4px; }"
-        "QListWidget::item:selected { background: #2d6cdf; color: #ffffff; }"
-        "QListWidget::item:hover:!selected { background: #e8eef8; }");
+    m_nav->setFixedWidth(180);
     m_nav->addItem(new QListWidgetItem(QString::fromUtf8("串口配置 / 数据收发")));
     m_nav->addItem(new QListWidgetItem(QString::fromUtf8("SI3933 配置")));
     m_nav->addItem(new QListWidgetItem(QString::fromUtf8("CMT2300 配置")));

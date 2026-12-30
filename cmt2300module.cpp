@@ -1,5 +1,6 @@
 #include "cmt2300module.h"
 #include "seriallink.h"
+#include "darktheme.h"
 
 #include <QBrush>
 #include <QCheckBox>
@@ -40,9 +41,9 @@ static const int CMT_DEFAULT_DWELL_MS = 3000;
 static const int CMT_MIN_DWELL_MS     = 100;
 static const int CMT_MAX_DWELL_MS     = 5000;
 
-/* 命中行浅黄高亮 */
-static const QColor CMT_HIT_BG("#FFF7CC");
-static const QColor CMT_REGULAR_BG("#FFE9A0");
+/* 命中行暗金高亮（暗黑主题下以琥珀底 + 亮金字突出） */
+static const QColor CMT_HIT_BG(QString::fromUtf8(DarkTheme::HIT_BG));
+static const QColor CMT_REGULAR_BG(QString::fromUtf8(DarkTheme::REGULAR_BG));
 
 /* 检测结果表最大行数：持续轮询下固件会持续上报，超限删最老的行 */
 static const int CMT_MAX_RESULT_ROWS = 300;
@@ -76,13 +77,10 @@ void Cmt2300Module::buildUi()
 {
     /* 模块内分页：左侧子导航 + 右侧 QStackedWidget，把不同检测功能分开，避免界面拥挤 */
     QHBoxLayout *root = new QHBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(10);
     m_subNav = new QListWidget(this);
     m_subNav->setFixedWidth(150);
-    m_subNav->setStyleSheet(
-        "QListWidget { font-size: 13px; outline: 0; }"
-        "QListWidget::item { padding: 10px 8px; border-radius: 4px; }"
-        "QListWidget::item:selected { background: #2d6cdf; color: #ffffff; }"
-        "QListWidget::item:hover:!selected { background: #e8eef8; }");
     m_subNav->addItem(new QListWidgetItem(QString::fromUtf8("常见频率细变频")));
     m_subNav->addItem(new QListWidgetItem(QString::fromUtf8("快速全频段扫频")));
     m_subNav->addItem(new QListWidgetItem(QString::fromUtf8("曼彻斯特波特率")));
@@ -112,7 +110,7 @@ void Cmt2300Module::buildUi()
         "CMT2300A 常见频率细变频锁定 · 433.92 / 433.660 / 434.200 / 315.00 "
         "(固件命令: cmt_bands / cmt_scan / cmt_stop / cmt_refine / cmt_rssi / cmt_apply / cmt_thr；"
         "锁定门限/每组时长/目标组数由上位机随命令下发)"), pageScan);
-    tip->setStyleSheet("color:#666666;");
+    tip->setStyleSheet("color:#8b91a0;");
     scanLay->addWidget(tip);
 
     /* ---- 扫描控制 ---- */
@@ -140,7 +138,7 @@ void Cmt2300Module::buildUi()
     bh->addWidget(loopChk);
     bh->addWidget(m_stopScanBtn);
     bh->addWidget(m_state = new QLabel(bandBox), 1);
-    m_state->setStyleSheet("color:#16803a; font-weight:bold;");
+    m_state->setStyleSheet("color:#4ade80; font-weight:bold;");
     bv->addLayout(bh);
 
     /* ---- 通道 / 门限 / 轮数 / 驻留参数行 ---- */
@@ -205,6 +203,7 @@ void Cmt2300Module::buildUi()
         << QString::fromUtf8("规律连对") << QString::fromUtf8("细分 FH")
         << QString::fromUtf8("双峰 dB") << QString::fromUtf8("置信度"));
     m_resultTable->horizontalHeader()->setStretchLastSection(true);
+    m_resultTable->setAlternatingRowColors(true);
     m_resultTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_resultTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_resultTable->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -254,7 +253,7 @@ void Cmt2300Module::buildUi()
     f2h->addWidget(applyFreqBtn);
     f2h->addSpacing(8);
     m_freqState = new QLabel(QString::fromUtf8("未配置"), baudBox);
-    m_freqState->setStyleSheet("color:#666666;");
+    m_freqState->setStyleSheet("color:#8b91a0;");
     f2h->addWidget(m_freqState, 1);
     bv2->addLayout(f2h);
 
@@ -279,7 +278,7 @@ void Cmt2300Module::buildUi()
     b2h->addWidget(m_baudModeCombo);
     b2h->addSpacing(8);
     m_baudState = new QLabel(QString::fromUtf8("未开启"), baudBox);
-    m_baudState->setStyleSheet("color:#666666;");
+    m_baudState->setStyleSheet("color:#8b91a0;");
     b2h->addWidget(m_baudState, 1);
     bv2->addLayout(b2h);
 
@@ -288,7 +287,7 @@ void Cmt2300Module::buildUi()
     bfont.setPointSize(bfont.pointSize() + 3);
     bfont.setBold(true);
     m_baudValue->setFont(bfont);
-    m_baudValue->setStyleSheet("color:#c0392b;");
+    m_baudValue->setStyleSheet("color:#fbbf24;");
     bv2->addWidget(m_baudValue);
 
     m_baudTable = new QTableWidget(0, 11, baudBox);
@@ -300,6 +299,7 @@ void Cmt2300Module::buildUi()
         << QString::fromUtf8("边沿") << QString::fromUtf8("内点 %")
         << QString::fromUtf8("置信 %"));
     m_baudTable->horizontalHeader()->setStretchLastSection(true);
+    m_baudTable->setAlternatingRowColors(true);
     m_baudTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_baudTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_baudTable->setMaximumHeight(160);
@@ -367,7 +367,7 @@ void Cmt2300Module::buildUi()
     fh->addWidget(m_fsChnlSpin);
     fh->addSpacing(8);
     m_fsState = new QLabel(QString::fromUtf8("未开始"), fsBox);
-    m_fsState->setStyleSheet("color:#666666;");
+    m_fsState->setStyleSheet("color:#8b91a0;");
     fh->addWidget(m_fsState, 1);
     fv->addLayout(fh);
 
@@ -377,6 +377,7 @@ void Cmt2300Module::buildUi()
         << QString::fromUtf8("峰值频点 MHz") << QString::fromUtf8("峰值 RSSI dBm")
         << QString::fromUtf8("命中") << QString::fromUtf8("CHNL"));
     m_fsTable->horizontalHeader()->setStretchLastSection(true);
+    m_fsTable->setAlternatingRowColors(true);
     m_fsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_fsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_fsTable->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -402,14 +403,14 @@ void Cmt2300Module::buildUi()
         "        遍历频段表全部已填 RFPDK bank 的频段，2.5kHz/步短驻留快采 RSSI，\n"
         "        数秒扫完；只找峰值频点，不采 DOUT、不区分 FSK/OOK。\n"
         "        ev=fs_band 每频段报峰值频点，表格只显示 RSSI 高于命中门限的行；\n"
-        "        ev=fs_hit 报命中频点，ev=fs_done 报汇总。命中行浅黄高亮。\n"
+        "        ev=fs_hit 报命中频点，ev=fs_done 报汇总。命中行琥珀底高亮。\n"
         "        调制在上位机选：命中行右键 -> 配置到 cmt0/1/2 -> 选「OOK(ASK)」或「FSK」，\n"
         "              下发 cmt_freq 带 mod：优先该频段同调制 bank，否则用目标频点+最接近\n"
         "              同调制 bank 参数合成，任意命中频点都能分别试 OOK / FSK；应答标合成。\n"
         "细变频：每组分配 3s（上位机「每组时间」可调），按 2.5kHz/步扫 FH_CHANNEL 0~16\n"
         "        （0~+40kHz 共 17 点，约 176ms/点）；315M 双 bank 前后半程各试一套。\n"
         "锁定：任一点 RSSI > 锁定门限(默认 -30dBm) 即锁定该组，采 200ms DOUT 码流后\n"
-        "      立即切下一组；锁定行在结果表加深黄高亮。\n"
+        "      立即切下一组；锁定行在结果表以深琥珀底高亮。\n"
         "多轮排除：一轮扫完未凑满「目标组数」(默认 2) 时，下一轮排除已锁定组继续细变频，\n"
         "          直到凑满目标组数或点「停止扫描」。勾选「持续扫描」可不限轮数一直轮询。\n"
         "实时进度：状态栏显示 ev=rf_tune(当前组/频点/RSSI) 与 ev=rf_round(每轮锁定组与耗时)。\n"
@@ -743,7 +744,7 @@ bool Cmt2300Module::configureFreq(const QString &action)
             .arg(r.value("mod").toString())
             .arg(synth ? QString::fromUtf8("(合成)") : QString())
             .arg(diff >= 0 ? QString("+%1").arg(diff) : QString::number(diff)));
-        m_freqState->setStyleSheet("color:#16803a;");
+        m_freqState->setStyleSheet("color:#4ade80;");
         appendStatus(QString::fromUtf8("频率已配置到通道 %1：%2 MHz（%3 / %4%5，偏差 %6 kHz）")
             .arg(currentChannel() + 1)
             .arg(actual / 1000.0, 0, 'f', 3)
@@ -754,7 +755,7 @@ bool Cmt2300Module::configureFreq(const QString &action)
         return true;
     }
     m_freqState->setText(QString::fromUtf8("配置失败：%1").arg(r.value("err").toString()));
-    m_freqState->setStyleSheet("color:#c0392b;");
+    m_freqState->setStyleSheet("color:#fbbf24;");
     appendStatus(QString::fromUtf8("配置频率失败：%1（扫描/识别进行中或超出可配置范围）")
         .arg(r.value("err").toString()));
     return false;
@@ -950,7 +951,8 @@ void Cmt2300Module::addResultRow(const QJsonObject &o)
             .arg(o.value("conf").toInt())
             .arg(o.value("why").toString())));
 
-    QColor c = found ? QColor("#c0392b") : QColor("#888888");
+    QColor c = found ? QColor(QString::fromUtf8(DarkTheme::WARN))
+                     : QColor(QString::fromUtf8(DarkTheme::TEXT_DIM));
     m_resultTable->item(row, 3)->setForeground(QBrush(c));
     m_resultTable->item(row, 4)->setForeground(QBrush(c));
     for (int col = 0; col < m_resultTable->columnCount(); ++col) {

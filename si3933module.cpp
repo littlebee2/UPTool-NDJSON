@@ -27,7 +27,7 @@ void Si3933Module::buildUi()
 
     QLabel *tip = new QLabel(QString::fromUtf8(
         "SI3933 配置 · 通过 USART1 NDJSON 下发 (固件命令: si3933_cfg / get_rule / set_rule)"), this);
-    tip->setStyleSheet("color:#666666;");
+    tip->setStyleSheet("color:#8b91a0;");
     root->addWidget(tip);
 
     /* ---- 解码数据显示（只显示 data 部分，每行一条十六进制串） ---- */
@@ -63,7 +63,7 @@ void Si3933Module::buildUi()
     ph->addWidget(queryBtn);
     ph->addWidget(m_profileBtn);
     m_profileState = new QLabel(QString::fromUtf8("当前: ?"), profBox);
-    m_profileState->setStyleSheet("color:#16803a; font-weight:bold;");
+    m_profileState->setStyleSheet("color:#4ade80; font-weight:bold;");
     ph->addWidget(m_profileState);
     root->addWidget(profBox);
 
@@ -107,7 +107,7 @@ void Si3933Module::buildUi()
     rbtn->addWidget(aRule);
     rbtn->addWidget(dRule);
     rbtn->addWidget(m_ruleState = new QLabel(ruleBox), 1);
-    m_ruleState->setStyleSheet("color:#16803a;");
+    m_ruleState->setStyleSheet("color:#4ade80;");
     rv->addLayout(rbtn);
     root->addWidget(ruleBox);
 
