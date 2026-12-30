@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QByteArray>
 #include <QString>
+#include <QPoint>
 #include <QVector>
 
 class SerialLink;
@@ -58,8 +59,9 @@ private slots:
     /* 解码数据 */
     void onEvFrame(const QJsonObject &obj);
     void onClearData();
-    /* 寄存器表手动编辑 */
+    /* 寄存器表手动编辑 / 回读 */
     void onRegCellChanged(int row, int col);
+    void onRegTableMenu(const QPoint &pos);
 
 private:
     void buildUi();
@@ -70,6 +72,7 @@ private:
 
     /* 寄存器表 <-> UI 同步 */
     void readAllRegs();
+    void readOneReg(int addr);
     void regsToUi();
     void uiToRegs();
     void writeReg(int addr, int val);

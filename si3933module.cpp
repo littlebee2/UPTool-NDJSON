@@ -3,6 +3,7 @@
 #include "darktheme.h"
 
 #include <QAction>
+#include <QColor>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFrame>
@@ -39,6 +40,12 @@ static inline void setCmb(QComboBox *c, int data) {
     QSignalBlocker b(c);
     int i = c->findData(data);
     c->setCurrentIndex(i >= 0 ? i : 0);
+}
+/* AS3933/Si3933 数据手册：只读寄存器 R10..R15(RSSI/F_WAKE/RC/LC 校准),
+ * R20(reserved), R22(RC_OSC_TAPS_EXTD)。其余 R0..R9/R16..R19/R21 可读写。 */
+static inline bool si3933RegReadOnly(int addr)
+{
+    return (addr >= 10 && addr <= 15) || addr == 20 || addr == 22;
 }
 static QComboBox *mkCombo(QWidget *parent, const QStringList &items, const QVector<int> &datas)
 {
@@ -442,19 +449,33 @@ QWidget *Si3933Module::buildRegMapPage()
 {
     QWidget *page = new QWidget(m_tabs);
     QVBoxLayout *v = new QVBoxLayout(page);
-    QLabel *tip = new QLabel(QString::fromUtf8(
-        "Register Map（R0..R22）—— 可直接修改 HEX 值并回车写入；只读寄存器标 R。"), page);
-    tip->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
-    v->addWidget(tip);
 
-    m_regTable = new QTableWidget(23, 3, page);
+    /* 顶栏：回读按钮 + 说明 */
+    QHBoxLayout *top = new QHBoxLayout();
+    QPushButton *readBtn = new QPushButton(QString::fromUtf8("回读全部寄存器 (Readout)"), page);
+    connect(readBtn, &QPushButton::clicked, this, &Si3933Module::onReadoutRegs);
+    top->addWidget(readBtn);
+    QLabel *tip = new QLabel(QString::fromUtf8(
+        "R/W 可双击修改 HEX 回车写入并回读；标 R 的寄存器只读不可写；右键可单寄存器回读。"), page);
+    tip->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
+    top->addWidget(tip, 1);
+    v->addLayout(top);
+
+    m_regTable = new QTableWidget(23, 4, page);
     m_regTable->setHorizontalHeaderLabels(
-        QStringList() << QString::fromUtf8("Register") << QString::fromUtf8("Value (HEX)")
-                      << QString::fromUtf8("Description"));
+        QStringList() << QString::fromUtf8("Register") << QString::fromUtf8("R/W")
+                      << QString::fromUtf8("Value (HEX)") << QString::fromUtf8("Description"));
     m_regTable->horizontalHeader()->setStretchLastSection(true);
-    m_regTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_regTable->setColumnWidth(0, 72);
+    m_regTable->setColumnWidth(1, 56);
+    m_regTable->setColumnWidth(2, 92);
+    /* 只对带 ItemIsEditable 的单元格生效；只读单元格去掉该标志即 readonly */
+    m_regTable->setEditTriggers(QAbstractItemView::DoubleClicked |
+                                QAbstractItemView::EditKeyPressed |
+                                QAbstractItemView::SelectedClicked);
     m_regTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_regTable->setAlternatingRowColors(true);
+    m_regTable->setContextMenuPolicy(Qt::CustomContextMenu);
     static const char *desc[] = {
         "PATT32,DAT_MASK,ON_OFF,MUX_123,EN_A2,EN_A3,EN_A1,EN_IV",
         "ABS_HY,AGC_TLIM,AGC_UD,ATT_ON,EN_MANCH,EN_PAT2,EN_WPAT,EN_XTAL",
@@ -475,12 +496,32 @@ QWidget *Si3933Module::buildRegMapPage()
         "reserved", "GBOOST,START_I_XTAL,I_XTAL", "RC_OSC_TAPS_EXTD (R)"
     };
     for (int i = 0; i < 23; ++i) {
-        m_regTable->setItem(i, 0, new QTableWidgetItem(QString("R%1").arg(i)));
-        m_regTable->setItem(i, 1, new QTableWidgetItem("00"));
-        m_regTable->item(i, 1)->setTextAlignment(Qt::AlignCenter);
-        m_regTable->setItem(i, 2, new QTableWidgetItem(QString::fromUtf8(desc[i])));
+        bool ro = si3933RegReadOnly(i);
+        QTableWidgetItem *itReg = new QTableWidgetItem(QString("R%1").arg(i));
+        QTableWidgetItem *itRw  = new QTableWidgetItem(ro ? QString::fromUtf8("R")
+                                                           : QString::fromUtf8("R/W"));
+        QTableWidgetItem *itVal = new QTableWidgetItem("00");
+        QTableWidgetItem *itDesc = new QTableWidgetItem(QString::fromUtf8(desc[i]));
+
+        itReg->setTextAlignment(Qt::AlignCenter);
+        itRw->setTextAlignment(Qt::AlignCenter);
+        itVal->setTextAlignment(Qt::AlignCenter);
+        itRw->setForeground(QColor(ro ? DarkTheme::ERR : DarkTheme::OK));
+        if (ro) {
+            itVal->setFlags(itVal->flags() & ~Qt::ItemIsEditable);
+            itVal->setForeground(QColor(DarkTheme::TEXT_DIM));
+            itVal->setToolTip(QString::fromUtf8("只读寄存器，不可写入"));
+        } else {
+            itVal->setToolTip(QString::fromUtf8("双击编辑 HEX，回车写入并回读校验"));
+        }
+        m_regTable->setItem(i, 0, itReg);
+        m_regTable->setItem(i, 1, itRw);
+        m_regTable->setItem(i, 2, itVal);
+        m_regTable->setItem(i, 3, itDesc);
     }
     connect(m_regTable, &QTableWidget::cellChanged, this, &Si3933Module::onRegCellChanged);
+    connect(m_regTable, &QTableWidget::customContextMenuRequested,
+            this, &Si3933Module::onRegTableMenu);
     v->addWidget(m_regTable);
     return page;
 }
@@ -551,10 +592,10 @@ void Si3933Module::regsToUi()
     setCmb(m_cap3, gb(r19, 4, 0));
     setCmb(m_artWakeup, gb(r8, 2, 0));
 
-    /* Register Map 表 */
+    /* Register Map 表（Value 在第 2 列） */
     for (int i = 0; i < 23; ++i) {
         QSignalBlocker b(m_regTable);
-        m_regTable->item(i, 1)->setText(
+        m_regTable->item(i, 2)->setText(
             QString("%1").arg((unsigned char)r[i], 2, 16, QChar('0')).toUpper());
     }
     refreshStatus();
@@ -658,8 +699,10 @@ void Si3933Module::readAllRegs()
     req.insert("cmd", "si3933_reg");
     req.insert("op", "readall");
     QJsonObject r = m_link->request(req, 2000);
-    showResult(r, QString::fromUtf8("Readout Registers"));
-    if (!r.value("ok").toBool()) return;
+    if (!r.value("ok").toBool()) {
+        showResult(r, QString::fromUtf8("Readout Registers"));
+        return;
+    }
     QString hex = r.value("regs").toString();
     if (hex.size() < 46) return;
     for (int i = 0; i < 23; ++i) {
@@ -668,11 +711,31 @@ void Si3933Module::readAllRegs()
         m_regs[i] = ok ? (char)v : 0;
     }
     regsToUi();
+    showResult(r, QString::fromUtf8("Readout Registers"));
+}
+
+void Si3933Module::readOneReg(int addr)
+{
+    if (addr < 0 || addr > 22 || !ensureConnected()) return;
+    QJsonObject req;
+    req.insert("cmd", "si3933_reg");
+    req.insert("op", "read");
+    req.insert("addr", addr);
+    QJsonObject r = m_link->request(req, 1500);
+    if (!r.value("ok").toBool()) {
+        showResult(r, QString::fromUtf8("Readout R%1").arg(addr));
+        return;
+    }
+    m_syncing = true;
+    m_regs[addr] = (char)(r.value("val").toInt() & 0xFF);
+    regsToUi();
+    m_syncing = false;
+    showResult(r, QString::fromUtf8("Readout R%1").arg(addr));
 }
 
 void Si3933Module::writeReg(int addr, int val)
 {
-    if (addr < 0 || addr > 22) return;
+    if (addr < 0 || addr > 22 || si3933RegReadOnly(addr)) return;
     QJsonObject req;
     req.insert("cmd", "si3933_reg");
     req.insert("op", "write");
@@ -689,6 +752,7 @@ void Si3933Module::writeReg(int addr, int val)
 void Si3933Module::writeRegsDiff(const QByteArray &target)
 {
     for (int i = 0; i < 23; ++i) {
+        if (si3933RegReadOnly(i)) continue;
         if (target[i] != m_regs[i])
             writeReg(i, (unsigned char)target[i]);
     }
@@ -782,12 +846,13 @@ void Si3933Module::onAbout()
 
 void Si3933Module::onRegCellChanged(int row, int col)
 {
-    if (m_syncing || col != 1 || row < 0 || row > 22) return;
+    /* Value 在第 2 列，只读寄存器不接受写入 */
+    if (m_syncing || col != 2 || row < 0 || row > 22 || si3933RegReadOnly(row)) return;
     bool ok = false;
-    int v = m_regTable->item(row, 1)->text().trimmed().toInt(&ok, 16);
+    int v = m_regTable->item(row, 2)->text().trimmed().toInt(&ok, 16);
     if (!ok || v < 0 || v > 255) {
         QSignalBlocker b(m_regTable);
-        m_regTable->item(row, 1)->setText(
+        m_regTable->item(row, 2)->setText(
             QString("%1").arg((unsigned char)m_regs[row], 2, 16, QChar('0')).toUpper());
         return;
     }
@@ -795,6 +860,23 @@ void Si3933Module::onRegCellChanged(int row, int col)
     writeReg(row, v);
     regsToUi();
     m_syncing = false;
+}
+
+void Si3933Module::onRegTableMenu(const QPoint &pos)
+{
+    QTableWidgetItem *it = m_regTable->itemAt(pos);
+    if (!it) return;
+    int row = it->row();
+    QMenu menu(this);
+    QAction *actReadOne = menu.addAction(
+        QString::fromUtf8("回读 R%1").arg(row));
+    QAction *actReadAll = menu.addAction(
+        QString::fromUtf8("回读全部寄存器 (Readout)"));
+    QAction *act = menu.exec(m_regTable->viewport()->mapToGlobal(pos));
+    if (act == actReadOne)
+        readOneReg(row);
+    else if (act == actReadAll)
+        readAllRegs();
 }
 
 void Si3933Module::onEvFrame(const QJsonObject &obj)
