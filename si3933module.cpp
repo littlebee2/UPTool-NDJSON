@@ -1,132 +1,635 @@
 #include "si3933module.h"
 #include "seriallink.h"
+#include "darktheme.h"
 
+#include <QAction>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QFrame>
+#include <QHeaderView>
+#include <QKeySequence>
+#include <QMenu>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QMenuBar>
 #include <QMessageBox>
-#include <QPushButton>
 #include <QPlainTextEdit>
-#include <QSpinBox>
-#include <QTextEdit>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QScrollArea>
+#include <QSignalBlocker>
+#include <QTabWidget>
+#include <QTimer>
+#include <QTableWidget>
+#include <QTableWidgetItem>
 #include <QVBoxLayout>
 
+/* ---------------- 位操作辅助 ---------------- */
+static inline int gb(int v, int hi, int lo) { return (v >> lo) & ((1 << (hi - lo + 1)) - 1); }
+static inline int sb(int v, int hi, int lo, int f) {
+    int mask = ((1 << (hi - lo + 1)) - 1) << lo;
+    return (v & ~mask) | ((f << lo) & mask);
+}
+static inline void setChk(QCheckBox *c, bool on) { QSignalBlocker b(c); c->setChecked(on); }
+static inline void setCmb(QComboBox *c, int data) {
+    QSignalBlocker b(c);
+    int i = c->findData(data);
+    c->setCurrentIndex(i >= 0 ? i : 0);
+}
+static QComboBox *mkCombo(QWidget *parent, const QStringList &items, const QVector<int> &datas)
+{
+    QComboBox *c = new QComboBox(parent);
+    for (int i = 0; i < items.size() && i < datas.size(); ++i)
+        c->addItem(items.at(i), datas.at(i));
+    return c;
+}
+
 Si3933Module::Si3933Module(SerialLink *link, QWidget *parent)
-    : QWidget(parent), m_link(link), m_dataView(nullptr)
+    : QWidget(parent), m_link(link), m_regs(23, 0), m_syncing(true)
 {
     buildUi();
     connect(m_link, &SerialLink::evFrame, this, &Si3933Module::onEvFrame);
+    connect(m_link, &SerialLink::connectionChanged,
+            this, &Si3933Module::onConnectionChanged);
+    /* 若串口已连接，稍后自动读回寄存器表同步 UI */
+    QTimer::singleShot(300, this, &Si3933Module::onAutoReadout);
 }
 
+/* ==========================================================================
+ * 界面构建：菜单栏 + 顶栏按钮 + Receiver/寄存器表/解码数据 页签
+ * ========================================================================== */
 void Si3933Module::buildUi()
 {
     QVBoxLayout *root = new QVBoxLayout(this);
+    root->setContentsMargins(8, 6, 8, 6);
+    root->setSpacing(6);
 
-    QLabel *tip = new QLabel(QString::fromUtf8(
-        "SI3933 配置 · 通过 USART1 NDJSON 下发 (固件命令: si3933_cfg / get_rule / set_rule)"), this);
-    tip->setStyleSheet("color:#8b91a0;");
-    root->addWidget(tip);
+    /* ---- 菜单栏（对齐官方 File / View / Help） ---- */
+    QMenuBar *bar = new QMenuBar(this);
+    QMenu *fileMenu = bar->addMenu(QString::fromUtf8("File"));
+    QAction *actRead = fileMenu->addAction(QString::fromUtf8("Readout Registers\tCtrl+R"));
+    QAction *actStore = fileMenu->addAction(QString::fromUtf8("Store Settings\tCtrl+S"));
+    QMenu *viewMenu = bar->addMenu(QString::fromUtf8("View"));
+    QAction *actRegMap = viewMenu->addAction(QString::fromUtf8("Register Map\tCtrl+M"));
+    QMenu *helpMenu = bar->addMenu(QString::fromUtf8("Help"));
+    QAction *actAbout = helpMenu->addAction(QString::fromUtf8("About Si3933 Eval Suite"));
+    connect(actRead, &QAction::triggered, this, &Si3933Module::onReadoutRegs);
+    connect(actStore, &QAction::triggered, this, &Si3933Module::onStoreSettings);
+    connect(actRegMap, &QAction::triggered, this, &Si3933Module::onShowRegMap);
+    connect(actAbout, &QAction::triggered, this, &Si3933Module::onAbout);
+    actRead->setShortcut(QKeySequence("Ctrl+R"));
+    actStore->setShortcut(QKeySequence("Ctrl+S"));
+    actRegMap->setShortcut(QKeySequence("Ctrl+M"));
+    root->addWidget(bar);
 
-    /* ---- 解码数据显示（只显示 data 部分，每行一条十六进制串） ---- */
-    QGroupBox *dataBox = new QGroupBox(QString::fromUtf8(" 解码数据 (data) "), this);
-    QVBoxLayout *dv = new QVBoxLayout(dataBox);
+    /* ---- 顶栏：固件版本 + Preset Default / Clear Wake / Reset RSSI / Clear False Wakeup ---- */
+    QHBoxLayout *top = new QHBoxLayout();
+    m_fwLabel = new QLabel(QString::fromUtf8("Si3933 Evaluation Suite  |  Firmware: NDJSON bridge"), this);
+    m_fwLabel->setStyleSheet(QString("color:%1; font-weight:bold;").arg(DarkTheme::ACCENT));
+    top->addWidget(m_fwLabel, 1);
+    QPushButton *presetBtn = new QPushButton(QString::fromUtf8("Preset Default"), this);
+    QPushButton *clearWakeBtn = new QPushButton(QString::fromUtf8("Clear Wake"), this);
+    QPushButton *resetRssiBtn = new QPushButton(QString::fromUtf8("Reset RSSI"), this);
+    QPushButton *clearFalseBtn = new QPushButton(QString::fromUtf8("Clear False Wakeup"), this);
+    top->addWidget(presetBtn);
+    top->addWidget(clearWakeBtn);
+    top->addWidget(resetRssiBtn);
+    top->addWidget(clearFalseBtn);
+    connect(presetBtn, &QPushButton::clicked, this, &Si3933Module::onPresetDefault);
+    connect(clearWakeBtn, &QPushButton::clicked, this, &Si3933Module::onClearWake);
+    connect(resetRssiBtn, &QPushButton::clicked, this, &Si3933Module::onResetRssi);
+    connect(clearFalseBtn, &QPushButton::clicked, this, &Si3933Module::onClearFalseWake);
+    root->addLayout(top);
+
+    /* ---- 页签 ---- */
+    m_tabs = new QTabWidget(this);
+    m_tabs->addTab(buildReceiverPage(), QString::fromUtf8("Receiver"));
+    m_tabs->addTab(buildRegMapPage(), QString::fromUtf8("Register Map"));
+
+    QWidget *dataPage = new QWidget(m_tabs);
+    QVBoxLayout *dv = new QVBoxLayout(dataPage);
+    QGroupBox *dataBox = new QGroupBox(QString::fromUtf8(" 解码数据 (data) "), dataPage);
+    QVBoxLayout *db = new QVBoxLayout(dataBox);
     m_dataView = new QPlainTextEdit(dataBox);
     m_dataView->setReadOnly(true);
     m_dataView->setFont(QFont("Consolas", 11));
-    m_dataView->setMinimumHeight(150);
-    m_dataView->setMaximumHeight(220);
-    dv->addWidget(m_dataView);
+    db->addWidget(m_dataView);
     QHBoxLayout *dbtn = new QHBoxLayout();
     dbtn->addStretch();
-    QPushButton *clearBtn = new QPushButton(QString::fromUtf8("清空数据"), dataBox);
-    connect(clearBtn, &QPushButton::clicked, this, &Si3933Module::onClearData);
-    dbtn->addWidget(clearBtn);
-    dv->addLayout(dbtn);
-    root->addWidget(dataBox);
+    QPushButton *clearDataBtn = new QPushButton(QString::fromUtf8("清空数据"), dataBox);
+    connect(clearDataBtn, &QPushButton::clicked, this, &Si3933Module::onClearData);
+    dbtn->addWidget(clearDataBtn);
+    db->addLayout(dbtn);
+    dv->addWidget(dataBox);
+    m_tabs->addTab(dataPage, QString::fromUtf8("解码数据"));
+    root->addWidget(m_tabs, 1);
 
-    /* ---- Profile 切换 ---- */
-    QGroupBox *profBox = new QGroupBox(QString::fromUtf8(" 射频参数 Profile "), this);
-    QHBoxLayout *ph = new QHBoxLayout(profBox);
-    ph->addWidget(new QLabel(QString::fromUtf8("选择:")));
-    m_profileCombo = new QComboBox(profBox);
-    m_profileCombo->addItem(QString::fromUtf8("0 - 当前默认参数 (RFPDK)"), 0);
-    m_profileCombo->addItem(QString::fromUtf8("1 - 手写序列参数"), 1);
-    ph->addWidget(m_profileCombo, 1);
-
-    QPushButton *queryBtn = new QPushButton(QString::fromUtf8("查询当前"), profBox);
-    m_profileBtn = new QPushButton(QString::fromUtf8("应用 Profile"), profBox);
-    connect(queryBtn, &QPushButton::clicked, this, &Si3933Module::onQueryProfile);
-    connect(m_profileBtn, &QPushButton::clicked, this, &Si3933Module::onApplyProfile);
-    ph->addWidget(queryBtn);
-    ph->addWidget(m_profileBtn);
-    m_profileState = new QLabel(QString::fromUtf8("当前: ?"), profBox);
-    m_profileState->setStyleSheet("color:#4ade80; font-weight:bold;");
-    ph->addWidget(m_profileState);
-    root->addWidget(profBox);
-
-    /* ---- 解码阈值规则 ---- */
-    QGroupBox *ruleBox = new QGroupBox(QString::fromUtf8(" 解码阈值规则 (高电平脉宽 us) "), this);
-    QVBoxLayout *rv = new QVBoxLayout(ruleBox);
-    QGridLayout *rg = new QGridLayout();
-
-    auto mkSpin = [this, ruleBox](int def, int max) -> QSpinBox* {
-        QSpinBox *s = new QSpinBox(ruleBox);
-        s->setRange(0, max);
-        s->setValue(def);
-        s->setSuffix(" us");
-        return s;
-    };
-    m_b0min   = mkSpin(30, 100000);
-    m_b0max   = mkSpin(80, 100000);
-    m_b1min   = mkSpin(110, 100000);
-    m_b1max   = mkSpin(180, 100000);
-    m_idle    = mkSpin(200, 100000);
-    m_minbits = new QSpinBox(ruleBox);
-    m_minbits->setRange(1, 1024);
-    m_minbits->setValue(5);
-
-    rg->addWidget(new QLabel(QString::fromUtf8("bit0 最小:")), 0, 0); rg->addWidget(m_b0min, 0, 1);
-    rg->addWidget(new QLabel(QString::fromUtf8("bit0 最大:")), 0, 2); rg->addWidget(m_b0max, 0, 3);
-    rg->addWidget(new QLabel(QString::fromUtf8("bit1 最小:")), 1, 0); rg->addWidget(m_b1min, 1, 1);
-    rg->addWidget(new QLabel(QString::fromUtf8("bit1 最大:")), 1, 2); rg->addWidget(m_b1max, 1, 3);
-    rg->addWidget(new QLabel(QString::fromUtf8("空闲阈值:")), 2, 0); rg->addWidget(m_idle, 2, 1);
-    rg->addWidget(new QLabel(QString::fromUtf8("最少 bits:")), 2, 2); rg->addWidget(m_minbits, 2, 3);
-    rv->addLayout(rg);
-
-    QHBoxLayout *rbtn = new QHBoxLayout();
-    QPushButton *qRule = new QPushButton(QString::fromUtf8("查询规则 (get_rule)"), ruleBox);
-    QPushButton *aRule = new QPushButton(QString::fromUtf8("应用规则 (set_rule)"), ruleBox);
-    QPushButton *dRule = new QPushButton(QString::fromUtf8("恢复默认"), ruleBox);
-    connect(qRule, &QPushButton::clicked, this, &Si3933Module::onQueryRule);
-    connect(aRule, &QPushButton::clicked, this, &Si3933Module::onApplyRule);
-    connect(dRule, &QPushButton::clicked, this, &Si3933Module::onDefaultRule);
-    rbtn->addWidget(qRule);
-    rbtn->addWidget(aRule);
-    rbtn->addWidget(dRule);
-    rbtn->addWidget(m_ruleState = new QLabel(ruleBox), 1);
-    m_ruleState->setStyleSheet("color:#4ade80;");
-    rv->addLayout(rbtn);
-    root->addWidget(ruleBox);
-
-    /* ---- 应答详情 ---- */
-    QGroupBox *infoBox = new QGroupBox(QString::fromUtf8(" 应答 / 说明 "), this);
-    QVBoxLayout *iv = new QVBoxLayout(infoBox);
-    m_info = new QTextEdit(infoBox);
-    m_info->setReadOnly(true);
-    m_info->setFont(QFont("Consolas", 9));
-    m_info->setMaximumHeight(140);
-    m_info->setPlainText(QString::fromUtf8(
-        "约束: 0 < b0min <= b0max < b1min <= b1max < idle <= 100000, 1 <= minbits <= 1024\n"
-        "改规则无需重启解码; 完整收发日志见「串口配置」模块。"));
-    iv->addWidget(m_info);
-    root->addWidget(infoBox);
-    root->addStretch();
+    /* ---- 底部状态栏 ---- */
+    QHBoxLayout *bot = new QHBoxLayout();
+    m_statusLabel = new QLabel(QString::fromUtf8("Ready · 打开后自动 Readout Registers；勾选/切换控件即时写入芯片"), this);
+    m_statusLabel->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
+    bot->addWidget(m_statusLabel, 1);
+    QPushButton *readBtn = new QPushButton(QString::fromUtf8("Readout Registers"), this);
+    QPushButton *storeBtn = new QPushButton(QString::fromUtf8("Store Settings"), this);
+    connect(readBtn, &QPushButton::clicked, this, &Si3933Module::onReadoutRegs);
+    connect(storeBtn, &QPushButton::clicked, this, &Si3933Module::onStoreSettings);
+    bot->addWidget(readBtn);
+    bot->addWidget(storeBtn);
+    root->addLayout(bot);
 }
 
+/* ==========================================================================
+ * Receiver 页：完全对齐官方 4 列分组布局
+ * ========================================================================== */
+QWidget *Si3933Module::buildReceiverPage()
+{
+    QWidget *page = new QWidget(m_tabs);
+    QVBoxLayout *pageLay = new QVBoxLayout(page);
+    pageLay->setContentsMargins(6, 6, 6, 6);
+
+    QScrollArea *scroll = new QScrollArea(page);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    QWidget *inner = new QWidget(scroll);
+    QGridLayout *grid = new QGridLayout(inner);
+    grid->setContentsMargins(4, 4, 4, 4);
+    grid->setHorizontalSpacing(10);
+    grid->setVerticalSpacing(8);
+    for (int c = 0; c < 4; ++c) grid->setColumnStretch(c, 1);
+
+    /* --------------------- Col 1 --------------------- */
+    /* Channel Enable (R0<1>/<3>/<2>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Channel Enable"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        m_ch1 = new QCheckBox(QString::fromUtf8("enable channel 1 (x)"), g);
+        m_ch2 = new QCheckBox(QString::fromUtf8("enable channel 2 (y)"), g);
+        m_ch3 = new QCheckBox(QString::fromUtf8("enable channel 3 (z)"), g);
+        v->addWidget(m_ch1); v->addWidget(m_ch2); v->addWidget(m_ch3);
+        grid->addWidget(g, 0, 0);
+    }
+    /* Low Power Mode (R0<5:4> + R4<7:6>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Low Power Mode"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        m_lpMode = mkCombo(g,
+            {QString::fromUtf8("standard"), QString::fromUtf8("scanning"), QString::fromUtf8("ON/OFF")},
+            {0, 1, 2});
+        m_lpOffTime = mkCombo(g,
+            {QString::fromUtf8("1 ms"), QString::fromUtf8("2 ms"),
+             QString::fromUtf8("4 ms"), QString::fromUtf8("8 ms")},
+            {0, 1, 2, 3});
+        v->addWidget(m_lpMode); v->addWidget(m_lpOffTime);
+        grid->addWidget(g, 1, 0);
+    }
+    /* Clock Generator (R1<0> / R2<6>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Clock Generator"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        m_clkXtal = new QRadioButton(QString::fromUtf8("crystal oscillator"), g);
+        m_clkRc   = new QRadioButton(QString::fromUtf8("RC oscillator"), g);
+        v->addWidget(m_clkXtal); v->addWidget(m_clkRc);
+        grid->addWidget(g, 2, 0);
+    }
+    /* Calibrate RC Oscillator */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Calibrate RC Oscillator"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        m_rcCalSrc = mkCombo(g,
+            {QString::fromUtf8("microcontroller"), QString::fromUtf8("LC antenna")}, {0, 1});
+        QPushButton *calBtn = new QPushButton(QString::fromUtf8("Calibrate"), g);
+        connect(calBtn, &QPushButton::clicked, this, &Si3933Module::onCalibrateRc);
+        v->addWidget(m_rcCalSrc); v->addWidget(calBtn);
+        grid->addWidget(g, 3, 0);
+    }
+    /* Antenna Damper (R1<4> + R4<5:4>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Antenna Damper"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        m_damperEn = new QCheckBox(QString::fromUtf8("enable antenna damper"), g);
+        m_damperRes = mkCombo(g,
+            {QString::fromUtf8("1 kOhm"), QString::fromUtf8("3 kOhm"),
+             QString::fromUtf8("9 kOhm"), QString::fromUtf8("27 kOhm")}, {0, 1, 2, 3});
+        v->addWidget(m_damperEn); v->addWidget(m_damperRes);
+        grid->addWidget(g, 4, 0);
+    }
+
+    /* --------------------- Col 2 --------------------- */
+    /* Envelope Detector Time Constant (R3<2:0>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Envelope Detector Time Constant"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        QStringList tcs = {QString::fromUtf8("0x00"), QString::fromUtf8("0x01"),
+                           QString::fromUtf8("0x02"), QString::fromUtf8("0x03"),
+                           QString::fromUtf8("0x04"), QString::fromUtf8("0x05"),
+                           QString::fromUtf8("0x06"), QString::fromUtf8("0x07")};
+        QVector<int> ds; for (int i = 0; i < 8; ++i) ds << i;
+        m_envTc = mkCombo(g, tcs, ds);
+        v->addWidget(m_envTc);
+        grid->addWidget(g, 0, 1);
+    }
+    /* Data Slicer (R1<7> + R3<5:3>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Data Slicer"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        m_hardThrEn = new QCheckBox(QString::fromUtf8("hard threshold enable"), g);
+        m_dsPreamble = mkCombo(g,
+            {QString::fromUtf8("0.6 ms"), QString::fromUtf8("1.2 ms"),
+             QString::fromUtf8("2.4 ms"), QString::fromUtf8("3.1 ms"),
+             QString::fromUtf8("4.8 ms"), QString::fromUtf8("6.0 ms"),
+             QString::fromUtf8("9.6 ms"), QString::fromUtf8("19.2 ms")},
+            {0, 1, 2, 3, 4, 5, 6, 7});
+        v->addWidget(m_hardThrEn); v->addWidget(m_dsPreamble);
+        grid->addWidget(g, 1, 1);
+    }
+    /* Comparator Hysteresis (R3<7>/<6>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Comparator Hysteresis"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        m_hystMv = mkCombo(g, {QString::fromUtf8("40 mV"), QString::fromUtf8("20 mV")}, {0, 1});
+        m_hystPosOnly = new QCheckBox(QString::fromUtf8("positive hysteresis only"), g);
+        v->addWidget(m_hystMv); v->addWidget(m_hystPosOnly);
+        grid->addWidget(g, 2, 1);
+    }
+    /* Gain Reduction (R4<3:0>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Gain Reduction"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        QStringList gs; QVector<int> gd;
+        for (int i = 0; i < 16; ++i) {
+            gs << QString::fromUtf8("%1 dB").arg(-i * 1.6, 0, 'f', 1);
+            gd << i;
+        }
+        m_gainRed = mkCombo(g, gs, gd);
+        v->addWidget(m_gainRed);
+        grid->addWidget(g, 3, 1);
+    }
+
+    /* --------------------- Col 3 --------------------- */
+    /* General Settings (R2<5>/R1<6>/R1<5>/R0<6>/R2<3:2>+R16<7>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("General Settings"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        m_boostEn      = new QCheckBox(QString::fromUtf8("enable sensitivity boost"), g);
+        m_agcBurstOnly = new QCheckBox(QString::fromUtf8("AGC only on carrier burst"), g);
+        m_agcUpDown    = new QCheckBox(QString::fromUtf8("AGC UP-DOWN"), g);
+        m_maskData     = new QCheckBox(QString::fromUtf8("mask data before wake"), g);
+        m_dispClk      = new QCheckBox(QString::fromUtf8("display clock generation"), g);
+        v->addWidget(m_boostEn); v->addWidget(m_agcBurstOnly); v->addWidget(m_agcUpDown);
+        v->addWidget(m_maskData); v->addWidget(m_dispClk);
+        grid->addWidget(g, 0, 2);
+    }
+    /* Correlator (R1<1>/<3>/R0<7>/R1<2>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Correlator"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        m_correlatorEn = new QCheckBox(QString::fromUtf8("enable correlator"), g);
+        m_manchDecEn   = new QCheckBox(QString::fromUtf8("enable Manchester decoder"), g);
+        QHBoxLayout *h1 = new QHBoxLayout();
+        h1->addWidget(new QLabel(QString::fromUtf8("Manchester Pattern Length:"), g));
+        m_pattLen = mkCombo(g, {QString::fromUtf8("16 bit"), QString::fromUtf8("32 bit")}, {0, 1});
+        h1->addWidget(m_pattLen);
+        QLabel *corrLbl = new QLabel(QString::fromUtf8("Correlator:"), g);
+        QHBoxLayout *h2 = new QHBoxLayout();
+        h2->addWidget(corrLbl);
+        m_correlatorMode = mkCombo(g,
+            {QString::fromUtf8("single pattern"), QString::fromUtf8("double pattern")}, {0, 1});
+        h2->addWidget(m_correlatorMode);
+        v->addWidget(m_correlatorEn); v->addWidget(m_manchDecEn);
+        v->addLayout(h1); v->addLayout(h2);
+        grid->addWidget(g, 1, 2);
+    }
+    /* Frequency Detection Tolerance (R2<1:0>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Frequency Detection Tolerance"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        m_freqTol = mkCombo(g,
+            {QString::fromUtf8("loose (±6)"), QString::fromUtf8("medium (±4)"),
+             QString::fromUtf8("tight (±2)")}, {0, 1, 2});
+        v->addWidget(m_freqTol);
+        grid->addWidget(g, 2, 2);
+    }
+    /* Wakeup Pattern (Manchester) —— R6 / R5 各 4bit，共 4 个 nibble */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Wakeup Pattern (Manchester)"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        QHBoxLayout *h = new QHBoxLayout();
+        QStringList hexItems; QVector<int> hexData;
+        for (int i = 0; i < 16; ++i) {
+            hexItems << QString::number(i, 16).toUpper();
+            hexData << i;
+        }
+        for (int i = 0; i < 4; ++i) {
+            QComboBox *nib = mkCombo(g, hexItems, hexData);
+            nib->setMaximumWidth(52);
+            m_pattNibbles.append(nib);
+            h->addWidget(nib);
+        }
+        h->addStretch();
+        v->addLayout(h);
+        grid->addWidget(g, 3, 2);
+    }
+
+    /* --------------------- Col 4 --------------------- */
+    /* Automatic Time-Out (R7<7:5>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Automatic Time-Out"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        m_timeout = mkCombo(g,
+            {QString::fromUtf8("0 ms"), QString::fromUtf8("50 ms"),
+             QString::fromUtf8("100 ms"), QString::fromUtf8("150 ms"),
+             QString::fromUtf8("200 ms"), QString::fromUtf8("250 ms"),
+             QString::fromUtf8("300 ms"), QString::fromUtf8("350 ms")},
+            {0, 1, 2, 3, 4, 5, 6, 7});
+        v->addWidget(m_timeout);
+        grid->addWidget(g, 0, 3);
+    }
+    /* Symbol Rate (R7<4:0>) —— 按 32.768kHz 晶体换算 */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Symbol Rate"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        QStringList sr; QVector<int> sd;
+        for (int code = 1; code <= 31; ++code) {
+            double sym = 32768.0 / (2.0 * (code + 3));
+            sr << QString::fromUtf8("%1 ksymbols/s (R7=%2)")
+                  .arg(sym / 1000.0, 0, 'f', 2).arg(code);
+            sd << code;
+        }
+        m_symbolRate = mkCombo(g, sr, sd);
+        v->addWidget(m_symbolRate);
+        grid->addWidget(g, 1, 3);
+    }
+    /* Check Resonance Frequency (R16<2:0> + R15<4>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Check Resonance Frequency"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        m_resCheck = mkCombo(g,
+            {QString::fromUtf8("none"), QString::fromUtf8("channel 1 (x)"),
+             QString::fromUtf8("channel 2 (y)"), QString::fromUtf8("channel 3 (z)")},
+            {0, 1, 2, 3});
+        m_resMeasured = new QLabel(QString::fromUtf8("measured frequency: -"), g);
+        m_resMeasured->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
+        v->addWidget(m_resCheck); v->addWidget(m_resMeasured);
+        grid->addWidget(g, 2, 3);
+    }
+    /* Input Capacitor Bank (R17 / R18 / R19 <4:0>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Input Capacitor Bank"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        QStringList caps; QVector<int> capd;
+        for (int i = 0; i <= 31; ++i) {
+            caps << QString::fromUtf8("%1 pF").arg(i);
+            capd << i;
+        }
+        auto row = [&](const QString &lbl) -> QComboBox* {
+            QHBoxLayout *h = new QHBoxLayout();
+            QComboBox *cb = mkCombo(g, caps, capd);
+            h->addWidget(new QLabel(lbl, g)); h->addWidget(cb, 1);
+            v->addLayout(h);
+            return cb;
+        };
+        m_cap1 = row(QString::fromUtf8("channel 1 (x)"));
+        m_cap2 = row(QString::fromUtf8("channel 2 (y)"));
+        m_cap3 = row(QString::fromUtf8("channel 3 (z)"));
+        grid->addWidget(g, 3, 3);
+    }
+    /* Artificial Wakeup (R8<2:0>) */
+    {
+        QGroupBox *g = new QGroupBox(QString::fromUtf8("Artificial Wakeup"), inner);
+        QVBoxLayout *v = new QVBoxLayout(g);
+        m_artWakeup = mkCombo(g,
+            {QString::fromUtf8("none"), QString::fromUtf8("1 s"),
+             QString::fromUtf8("5 s"), QString::fromUtf8("20 s"),
+             QString::fromUtf8("2 min"), QString::fromUtf8("15 min"),
+             QString::fromUtf8("1 h"), QString::fromUtf8("2 h")},
+            {0, 1, 2, 3, 4, 5, 6, 7});
+        v->addWidget(m_artWakeup);
+        grid->addWidget(g, 4, 3);
+    }
+
+    scroll->setWidget(inner);
+    pageLay->addWidget(scroll);
+
+    /* ---- 所有控件变更 -> 即时写寄存器（Automatic Update） ---- */
+    auto bindChk = [this](QCheckBox *c) { connect(c, &QCheckBox::toggled, this, &Si3933Module::onUiChanged); };
+    auto bindCmb = [this](QComboBox *c) { connect(c, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &Si3933Module::onUiChanged); };
+    bindChk(m_ch1); bindChk(m_ch2); bindChk(m_ch3);
+    bindCmb(m_lpMode); bindCmb(m_lpOffTime);
+    connect(m_clkXtal, &QRadioButton::toggled, this, &Si3933Module::onUiChanged);
+    connect(m_clkRc,   &QRadioButton::toggled, this, &Si3933Module::onUiChanged);
+    bindChk(m_damperEn); bindCmb(m_damperRes);
+    bindCmb(m_envTc); bindChk(m_hardThrEn); bindCmb(m_dsPreamble);
+    bindCmb(m_hystMv); bindChk(m_hystPosOnly); bindCmb(m_gainRed);
+    bindChk(m_boostEn); bindChk(m_agcBurstOnly); bindChk(m_agcUpDown);
+    bindChk(m_maskData); bindChk(m_dispClk);
+    bindChk(m_correlatorEn); bindChk(m_manchDecEn); bindCmb(m_pattLen);
+    bindCmb(m_correlatorMode); bindCmb(m_freqTol);
+    for (QComboBox *n : m_pattNibbles) bindCmb(n);
+    bindCmb(m_timeout); bindCmb(m_symbolRate); bindCmb(m_resCheck);
+    bindCmb(m_cap1); bindCmb(m_cap2); bindCmb(m_cap3); bindCmb(m_artWakeup);
+
+    return page;
+}
+
+/* ==========================================================================
+ * Register Map 页：R0..R22 十六进制表，可直接编辑单寄存器
+ * ========================================================================== */
+QWidget *Si3933Module::buildRegMapPage()
+{
+    QWidget *page = new QWidget(m_tabs);
+    QVBoxLayout *v = new QVBoxLayout(page);
+    QLabel *tip = new QLabel(QString::fromUtf8(
+        "Register Map（R0..R22）—— 可直接修改 HEX 值并回车写入；只读寄存器标 R。"), page);
+    tip->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
+    v->addWidget(tip);
+
+    m_regTable = new QTableWidget(23, 3, page);
+    m_regTable->setHorizontalHeaderLabels(
+        QStringList() << QString::fromUtf8("Register") << QString::fromUtf8("Value (HEX)")
+                      << QString::fromUtf8("Description"));
+    m_regTable->horizontalHeader()->setStretchLastSection(true);
+    m_regTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_regTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_regTable->setAlternatingRowColors(true);
+    static const char *desc[] = {
+        "PATT32,DAT_MASK,ON_OFF,MUX_123,EN_A2,EN_A3,EN_A1,EN_IV",
+        "ABS_HY,AGC_TLIM,AGC_UD,ATT_ON,EN_MANCH,EN_PAT2,EN_WPAT,EN_XTAL",
+        "S_ABS,EN_EXT_CLK,G_BOOST,VB3_D,DISPLAY_CLK,S_WU1",
+        "HY_20m,HY_POS,FS_SLC,FS_ENV",
+        "T_OFF,D_RES,GR",
+        "PATT2B (wakeup pattern 2nd byte)",
+        "PATT1B (wakeup pattern 1st byte)",
+        "T_OUT,T_HBIT (timeout / bit rate)",
+        "BAND_SEL,T_AUTO (freq band / artificial wakeup)",
+        "BLOCK_AGC (bit7)",
+        "RSSI1 (R)", "RSSI2 (R)", "RSSI3 (R)",
+        "F_WAKE (R, false wakeup)",
+        "RC_CAL_OK,RC_CAL_KO,RC_OSC_TAPS (R)",
+        "LC_CAL_OK,LC_CAL_KO (R)",
+        "CLOCK_GEN_DIS,RC_OSC_MIN/MAX,LC_OSC_MUX",
+        "CAP_CH1", "CAP_CH2", "CAP_CH3",
+        "reserved", "GBOOST,START_I_XTAL,I_XTAL", "RC_OSC_TAPS_EXTD (R)"
+    };
+    for (int i = 0; i < 23; ++i) {
+        m_regTable->setItem(i, 0, new QTableWidgetItem(QString("R%1").arg(i)));
+        m_regTable->setItem(i, 1, new QTableWidgetItem("00"));
+        m_regTable->item(i, 1)->setTextAlignment(Qt::AlignCenter);
+        m_regTable->setItem(i, 2, new QTableWidgetItem(QString::fromUtf8(desc[i])));
+    }
+    connect(m_regTable, &QTableWidget::cellChanged, this, &Si3933Module::onRegCellChanged);
+    v->addWidget(m_regTable);
+    return page;
+}
+
+/* ==========================================================================
+ * 寄存器 <-> UI 同步
+ * ========================================================================== */
+void Si3933Module::regsToUi()
+{
+    m_syncing = true;
+    const QByteArray &r = m_regs;
+    int r0 = (unsigned char)r[0], r1 = (unsigned char)r[1], r2 = (unsigned char)r[2];
+    int r3 = (unsigned char)r[3], r4 = (unsigned char)r[4];
+    int r5 = (unsigned char)r[5], r6 = (unsigned char)r[6];
+    int r7 = (unsigned char)r[7], r8 = (unsigned char)r[8];
+    int r16 = (unsigned char)r[16], r17 = (unsigned char)r[17];
+    int r18 = (unsigned char)r[18], r19 = (unsigned char)r[19];
+
+    /* col 1 */
+    setChk(m_ch1, gb(r0, 1, 1));
+    setChk(m_ch2, gb(r0, 3, 3));
+    setChk(m_ch3, gb(r0, 2, 2));
+    int lp = (gb(r0, 5, 5) << 1) | gb(r0, 4, 4); /* ON_OFF,MUX_123 */
+    int lpIdx = (lp & 0x2) ? 2 : ((lp & 0x1) ? 1 : 0);
+    setCmb(m_lpMode, lpIdx);
+    setCmb(m_lpOffTime, gb(r4, 7, 6));
+    bool xtal = gb(r1, 0, 0);
+    QSignalBlocker bx1(m_clkXtal), bx2(m_clkRc);
+    m_clkXtal->setChecked(xtal);
+    m_clkRc->setChecked(!xtal);
+    setChk(m_damperEn, gb(r1, 4, 4));
+    setCmb(m_damperRes, gb(r4, 5, 4));
+
+    /* col 2 */
+    setCmb(m_envTc, gb(r3, 2, 0));
+    setChk(m_hardThrEn, gb(r1, 7, 7));
+    setCmb(m_dsPreamble, gb(r3, 5, 3));
+    setCmb(m_hystMv, gb(r3, 7, 7));
+    setChk(m_hystPosOnly, gb(r3, 6, 6));
+    setCmb(m_gainRed, gb(r4, 3, 0));
+
+    /* col 3 */
+    setChk(m_boostEn, gb(r2, 5, 5));
+    setChk(m_agcBurstOnly, gb(r1, 6, 6));
+    setChk(m_agcUpDown, gb(r1, 5, 5));
+    setChk(m_maskData, gb(r0, 6, 6));
+    setChk(m_dispClk, gb(r2, 3, 2) == 3 && gb(r16, 7, 7));
+    setChk(m_correlatorEn, gb(r1, 1, 1));
+    setChk(m_manchDecEn, gb(r1, 3, 3));
+    setCmb(m_pattLen, gb(r0, 7, 7));
+    setCmb(m_correlatorMode, gb(r1, 2, 2));
+    setCmb(m_freqTol, gb(r2, 1, 0));
+    setCmb(m_pattNibbles[0], gb(r6, 7, 4));
+    setCmb(m_pattNibbles[1], gb(r6, 3, 0));
+    setCmb(m_pattNibbles[2], gb(r5, 7, 4));
+    setCmb(m_pattNibbles[3], gb(r5, 3, 0));
+
+    /* col 4 */
+    setCmb(m_timeout, gb(r7, 7, 5));
+    setCmb(m_symbolRate, gb(r7, 4, 0));
+    int mux = gb(r16, 2, 0);
+    setCmb(m_resCheck, mux ? (mux == 1 ? 1 : (mux == 2 ? 2 : 3)) : 0);
+    bool lcOk = gb((unsigned char)r[15], 4, 4);
+    m_resMeasured->setText(QString::fromUtf8("measured frequency: %1")
+                           .arg(lcOk ? QString::fromUtf8("LC OK") : QString::fromUtf8("-")));
+    setCmb(m_cap1, gb(r17, 4, 0));
+    setCmb(m_cap2, gb(r18, 4, 0));
+    setCmb(m_cap3, gb(r19, 4, 0));
+    setCmb(m_artWakeup, gb(r8, 2, 0));
+
+    /* Register Map 表 */
+    for (int i = 0; i < 23; ++i) {
+        QSignalBlocker b(m_regTable);
+        m_regTable->item(i, 1)->setText(
+            QString("%1").arg((unsigned char)r[i], 2, 16, QChar('0')).toUpper());
+    }
+    refreshStatus();
+    m_syncing = false;
+}
+
+void Si3933Module::uiToRegs()
+{
+    QByteArray t = m_regs;
+    int r0 = (unsigned char)t[0], r1 = (unsigned char)t[1], r2 = (unsigned char)t[2];
+    int r3 = (unsigned char)t[3], r4 = (unsigned char)t[4];
+    int r5 = (unsigned char)t[5], r6 = (unsigned char)t[6];
+    int r7 = (unsigned char)t[7], r8 = (unsigned char)t[8];
+    int r16 = (unsigned char)t[16], r17 = (unsigned char)t[17];
+    int r18 = (unsigned char)t[18], r19 = (unsigned char)t[19];
+
+    /* col 1 */
+    r0 = sb(r0, 1, 1, m_ch1->isChecked() ? 1 : 0);
+    r0 = sb(r0, 3, 3, m_ch2->isChecked() ? 1 : 0);
+    r0 = sb(r0, 2, 2, m_ch3->isChecked() ? 1 : 0);
+    int lp = m_lpMode->currentData().toInt();
+    r0 = sb(r0, 5, 5, (lp == 2) ? 1 : 0);
+    r0 = sb(r0, 4, 4, (lp == 1) ? 1 : 0);
+    r4 = sb(r4, 7, 6, m_lpOffTime->currentData().toInt());
+    r1 = sb(r1, 0, 0, m_clkXtal->isChecked() ? 1 : 0);
+    r2 = sb(r2, 6, 6, 0);
+    r1 = sb(r1, 4, 4, m_damperEn->isChecked() ? 1 : 0);
+    r4 = sb(r4, 5, 4, m_damperRes->currentData().toInt());
+
+    /* col 2 */
+    r3 = sb(r3, 2, 0, m_envTc->currentData().toInt());
+    r1 = sb(r1, 7, 7, m_hardThrEn->isChecked() ? 1 : 0);
+    r3 = sb(r3, 5, 3, m_dsPreamble->currentData().toInt());
+    r3 = sb(r3, 7, 7, m_hystMv->currentData().toInt());
+    r3 = sb(r3, 6, 6, m_hystPosOnly->isChecked() ? 1 : 0);
+    r4 = sb(r4, 3, 0, m_gainRed->currentData().toInt());
+
+    /* col 3 */
+    r2 = sb(r2, 5, 5, m_boostEn->isChecked() ? 1 : 0);
+    r1 = sb(r1, 6, 6, m_agcBurstOnly->isChecked() ? 1 : 0);
+    r1 = sb(r1, 5, 5, m_agcUpDown->isChecked() ? 1 : 0);
+    r0 = sb(r0, 6, 6, m_maskData->isChecked() ? 1 : 0);
+    int dc = m_dispClk->isChecked() ? 3 : 0;
+    r2 = sb(r2, 3, 2, dc);
+    r16 = sb(r16, 7, 7, m_dispClk->isChecked() ? 1 : 0);
+    r1 = sb(r1, 1, 1, m_correlatorEn->isChecked() ? 1 : 0);
+    r1 = sb(r1, 3, 3, m_manchDecEn->isChecked() ? 1 : 0);
+    r0 = sb(r0, 7, 7, m_pattLen->currentData().toInt());
+    r1 = sb(r1, 2, 2, m_correlatorMode->currentData().toInt());
+    r2 = sb(r2, 1, 0, m_freqTol->currentData().toInt());
+    r6 = sb(r6, 7, 4, m_pattNibbles[0]->currentData().toInt());
+    r6 = sb(r6, 3, 0, m_pattNibbles[1]->currentData().toInt());
+    r5 = sb(r5, 7, 4, m_pattNibbles[2]->currentData().toInt());
+    r5 = sb(r5, 3, 0, m_pattNibbles[3]->currentData().toInt());
+
+    /* col 4 */
+    r7 = sb(r7, 7, 5, m_timeout->currentData().toInt());
+    r7 = sb(r7, 4, 0, m_symbolRate->currentData().toInt());
+    int rc = m_resCheck->currentData().toInt();
+    r16 = sb(r16, 2, 0, rc == 1 ? 1 : (rc == 2 ? 2 : (rc == 3 ? 4 : 0)));
+    r17 = sb(r17, 4, 0, m_cap1->currentData().toInt());
+    r18 = sb(r18, 4, 0, m_cap2->currentData().toInt());
+    r19 = sb(r19, 4, 0, m_cap3->currentData().toInt());
+    r8 = sb(r8, 2, 0, m_artWakeup->currentData().toInt());
+
+    t[0] = (char)r0; t[1] = (char)r1; t[2] = (char)r2; t[3] = (char)r3;
+    t[4] = (char)r4; t[5] = (char)r5; t[6] = (char)r6; t[7] = (char)r7;
+    t[8] = (char)r8; t[16] = (char)r16; t[17] = (char)r17;
+    t[18] = (char)r18; t[19] = (char)r19;
+    writeRegsDiff(t);
+}
+
+/* ==========================================================================
+ * NDJSON 通信
+ * ========================================================================== */
 bool Si3933Module::ensureConnected()
 {
     if (m_link->isConnected()) return true;
@@ -138,103 +641,164 @@ bool Si3933Module::ensureConnected()
 void Si3933Module::showResult(const QJsonObject &r, const QString &action)
 {
     if (!r.contains("ok")) {
-        m_info->append(QString::fromUtf8("[%1] 超时无应答").arg(action));
+        m_statusLabel->setText(QString::fromUtf8("[%1] 超时无应答").arg(action));
         return;
     }
-    m_info->append(QString::fromUtf8("[%1] %2")
-                       .arg(action, QString::fromUtf8(QJsonDocument(r).toJson(QJsonDocument::Compact))));
+    if (r.value("ok").toBool())
+        m_statusLabel->setText(QString::fromUtf8("[%1] OK").arg(action));
+    else
+        m_statusLabel->setText(QString::fromUtf8("[%1] 失败: %2")
+                               .arg(action, r.value("err").toString()));
 }
 
-void Si3933Module::applyRuleToUi(const QJsonObject &r)
-{
-    if (r.contains("b0min")) m_b0min->setValue(r.value("b0min").toInt());
-    if (r.contains("b0max")) m_b0max->setValue(r.value("b0max").toInt());
-    if (r.contains("b1min")) m_b1min->setValue(r.value("b1min").toInt());
-    if (r.contains("b1max")) m_b1max->setValue(r.value("b1max").toInt());
-    if (r.contains("idle"))  m_idle->setValue(r.value("idle").toInt());
-    if (r.contains("minbits")) m_minbits->setValue(r.value("minbits").toInt());
-}
-
-void Si3933Module::onQueryProfile()
+void Si3933Module::readAllRegs()
 {
     if (!ensureConnected()) return;
     QJsonObject req;
-    req.insert("cmd", "get_profile");
-    QJsonObject r = m_link->request(req);
-    showResult(r, QString::fromUtf8("get_profile"));
-    if (r.contains("profile")) {
-        int p = r.value("profile").toInt();
-        m_profileState->setText(QString::fromUtf8("当前: %1").arg(p));
-        int idx = m_profileCombo->findData(p);
-        if (idx >= 0) m_profileCombo->setCurrentIndex(idx);
+    req.insert("cmd", "si3933_reg");
+    req.insert("op", "readall");
+    QJsonObject r = m_link->request(req, 2000);
+    showResult(r, QString::fromUtf8("Readout Registers"));
+    if (!r.value("ok").toBool()) return;
+    QString hex = r.value("regs").toString();
+    if (hex.size() < 46) return;
+    for (int i = 0; i < 23; ++i) {
+        bool ok = false;
+        int v = hex.mid(i * 2, 2).toInt(&ok, 16);
+        m_regs[i] = ok ? (char)v : 0;
     }
+    regsToUi();
 }
 
-void Si3933Module::onApplyProfile()
+void Si3933Module::writeReg(int addr, int val)
 {
-    if (!ensureConnected()) return;
+    if (addr < 0 || addr > 22) return;
     QJsonObject req;
-    req.insert("cmd", "si3933_cfg");
-    req.insert("profile", m_profileCombo->currentData().toInt());
-    QJsonObject r = m_link->request(req);
-    showResult(r, QString::fromUtf8("si3933_cfg"));
-    if (r.contains("profile"))
-        m_profileState->setText(QString::fromUtf8("当前: %1").arg(r.value("profile").toInt()));
-}
-
-void Si3933Module::onQueryRule()
-{
-    if (!ensureConnected()) return;
-    QJsonObject req;
-    req.insert("cmd", "get_rule");
-    QJsonObject r = m_link->request(req);
-    showResult(r, QString::fromUtf8("get_rule"));
+    req.insert("cmd", "si3933_reg");
+    req.insert("op", "write");
+    req.insert("addr", addr);
+    req.insert("val", val & 0xFF);
+    QJsonObject r = m_link->request(req, 1500);
     if (r.value("ok").toBool()) {
-        applyRuleToUi(r);
-        m_ruleState->setText(QString::fromUtf8("已同步"));
+        m_regs[addr] = (char)(r.value("val").toInt() & 0xFF);
     } else {
-        m_ruleState->setText(QString::fromUtf8("查询失败"));
+        showResult(r, QString::fromUtf8("Write R%1").arg(addr));
     }
 }
 
-void Si3933Module::onApplyRule()
+void Si3933Module::writeRegsDiff(const QByteArray &target)
 {
-    if (!ensureConnected()) return;
-    QJsonObject req;
-    req.insert("cmd", "set_rule");
-    req.insert("b0min", m_b0min->value());
-    req.insert("b0max", m_b0max->value());
-    req.insert("b1min", m_b1min->value());
-    req.insert("b1max", m_b1max->value());
-    req.insert("idle", m_idle->value());
-    req.insert("minbits", m_minbits->value());
-    QJsonObject r = m_link->request(req);
-    showResult(r, QString::fromUtf8("set_rule"));
-    if (r.value("ok").toBool()) {
-        applyRuleToUi(r);
-        m_ruleState->setText(QString::fromUtf8("已应用"));
-    } else {
-        m_ruleState->setText(QString::fromUtf8("参数非法 / 应用失败"));
+    for (int i = 0; i < 23; ++i) {
+        if (target[i] != m_regs[i])
+            writeReg(i, (unsigned char)target[i]);
     }
+    refreshStatus();
 }
 
-void Si3933Module::onDefaultRule()
+void Si3933Module::refreshStatus()
+{
+    int r10 = gb((unsigned char)m_regs[10], 4, 0);
+    int r11 = gb((unsigned char)m_regs[11], 4, 0);
+    int r12 = gb((unsigned char)m_regs[12], 4, 0);
+    int fw  = (unsigned char)m_regs[13];
+    m_statusLabel->setText(QString::fromUtf8(
+        "RSSI1=%1  RSSI2=%2  RSSI3=%3  FalseWake=%4  ·  Ready")
+        .arg(r10).arg(r11).arg(r12).arg(fw));
+}
+
+/* ==========================================================================
+ * 顶栏 / 菜单动作
+ * ========================================================================== */
+void Si3933Module::onUiChanged()
+{
+    if (m_syncing) return;
+    if (!ensureConnected()) return;
+    uiToRegs();
+}
+
+void Si3933Module::onReadoutRegs() { readAllRegs(); }
+
+void Si3933Module::onAutoReadout()
+{
+    if (m_link->isConnected()) readAllRegs();
+}
+
+void Si3933Module::onConnectionChanged(bool connected, const QString &port)
+{
+    Q_UNUSED(port);
+    if (connected) readAllRegs();
+}
+
+void Si3933Module::onStoreSettings()
+{
+    if (!ensureConnected()) return;
+    /* 将当前 UI 全部寄存器写一遍（官方 Store Settings 行为） */
+    uiToRegs();
+    m_statusLabel->setText(QString::fromUtf8("Store Settings 完成"));
+}
+
+void Si3933Module::sendDirect(int com, const QString &name)
 {
     if (!ensureConnected()) return;
     QJsonObject req;
-    req.insert("cmd", "set_rule");
-    req.insert("default", 1);
-    QJsonObject r = m_link->request(req);
-    showResult(r, QString::fromUtf8("set_rule default"));
-    if (r.value("ok").toBool()) {
-        applyRuleToUi(r);
-        m_ruleState->setText(QString::fromUtf8("已恢复默认"));
+    req.insert("cmd", "si3933_reg");
+    req.insert("op", "comm");
+    req.insert("val", com);
+    QJsonObject r = m_link->request(req, 1500);
+    showResult(r, name);
+    if (r.value("ok").toBool()) readAllRegs();
+}
+
+void Si3933Module::onPresetDefault()   { sendDirect(0xC4, QString::fromUtf8("Preset Default")); }
+void Si3933Module::onClearWake()       { sendDirect(0xC0, QString::fromUtf8("Clear Wake")); }
+void Si3933Module::onResetRssi()       { sendDirect(0xC1, QString::fromUtf8("Reset RSSI")); }
+void Si3933Module::onClearFalseWake()  { sendDirect(0xC3, QString::fromUtf8("Clear False Wakeup")); }
+
+void Si3933Module::onCalibrateRc()
+{
+    if (!ensureConnected()) return;
+    QJsonObject req;
+    req.insert("cmd", "si3933_reg");
+    req.insert("op", "rc");
+    QJsonObject r = m_link->request(req, 2000);
+    showResult(r, QString::fromUtf8("Calibrate RC Oscillator"));
+    if (r.value("ok").toBool()) readAllRegs();
+}
+
+void Si3933Module::onShowRegMap()
+{
+    m_tabs->setCurrentIndex(1);
+}
+
+void Si3933Module::onAbout()
+{
+    QMessageBox::about(this, QString::fromUtf8("About Si3933 Evaluation Suite"),
+        QString::fromUtf8(
+            "Si3933 Evaluation Suite (NDJSON bridge)\n\n"
+            "复刻官方 AS3933/Si3933 Evaluation Suite 配置界面。\n"
+            "三通道 15-150kHz 低频唤醒接收器，寄存器 R0..R22 全映射。\n"
+            "通过 USART1 NDJSON (si3933_reg) 读写芯片寄存器。"));
+}
+
+void Si3933Module::onRegCellChanged(int row, int col)
+{
+    if (m_syncing || col != 1 || row < 0 || row > 22) return;
+    bool ok = false;
+    int v = m_regTable->item(row, 1)->text().trimmed().toInt(&ok, 16);
+    if (!ok || v < 0 || v > 255) {
+        QSignalBlocker b(m_regTable);
+        m_regTable->item(row, 1)->setText(
+            QString("%1").arg((unsigned char)m_regs[row], 2, 16, QChar('0')).toUpper());
+        return;
     }
+    m_syncing = true;
+    writeReg(row, v);
+    regsToUi();
+    m_syncing = false;
 }
 
 void Si3933Module::onEvFrame(const QJsonObject &obj)
 {
-    /* 只取 ev=lf 的 data 数据部分显示，屏蔽 bits/ev 等其它字段 */
     if (obj.value("ev").toString() != QString::fromUtf8("lf")) return;
     QString data = obj.value("data").toString();
     if (data.isEmpty()) return;
