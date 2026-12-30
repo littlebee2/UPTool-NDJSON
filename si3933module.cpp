@@ -15,9 +15,10 @@
 #include <QVBoxLayout>
 
 Si3933Module::Si3933Module(SerialLink *link, QWidget *parent)
-    : QWidget(parent), m_link(link)
+    : QWidget(parent), m_link(link), m_dataView(nullptr)
 {
     buildUi();
+    connect(m_link, &SerialLink::evFrame, this, &Si3933Module::onEvFrame);
 }
 
 void Si3933Module::buildUi()
@@ -28,6 +29,23 @@ void Si3933Module::buildUi()
         "SI3933 配置 · 通过 USART1 NDJSON 下发 (固件命令: si3933_cfg / get_rule / set_rule)"), this);
     tip->setStyleSheet("color:#666666;");
     root->addWidget(tip);
+
+    /* ---- 解码数据显示（只显示 data 部分，每行一条十六进制串） ---- */
+    QGroupBox *dataBox = new QGroupBox(QString::fromUtf8(" 解码数据 (data) "), this);
+    QVBoxLayout *dv = new QVBoxLayout(dataBox);
+    m_dataView = new QTextEdit(dataBox);
+    m_dataView->setReadOnly(true);
+    m_dataView->setFont(QFont("Consolas", 11));
+    m_dataView->setMinimumHeight(150);
+    m_dataView->setMaximumHeight(220);
+    dv->addWidget(m_dataView);
+    QHBoxLayout *dbtn = new QHBoxLayout();
+    dbtn->addStretch();
+    QPushButton *clearBtn = new QPushButton(QString::fromUtf8("清空数据"), dataBox);
+    connect(clearBtn, &QPushButton::clicked, this, &Si3933Module::onClearData);
+    dbtn->addWidget(clearBtn);
+    dv->addLayout(dbtn);
+    root->addWidget(dataBox);
 
     /* ---- Profile 切换 ---- */
     QGroupBox *profBox = new QGroupBox(QString::fromUtf8(" 射频参数 Profile "), this);
@@ -211,4 +229,18 @@ void Si3933Module::onDefaultRule()
         applyRuleToUi(r);
         m_ruleState->setText(QString::fromUtf8("已恢复默认"));
     }
+}
+
+void Si3933Module::onEvFrame(const QJsonObject &obj)
+{
+    /* 只取 ev=lf 的 data 数据部分显示，屏蔽 bits/ev 等其它字段 */
+    if (obj.value("ev").toString() != QString::fromUtf8("lf")) return;
+    QString data = obj.value("data").toString();
+    if (data.isEmpty()) return;
+    m_dataView->append(data);
+}
+
+void Si3933Module::onClearData()
+{
+    m_dataView->clear();
 }

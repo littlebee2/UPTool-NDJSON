@@ -228,7 +228,13 @@ void SerialLink::processLine(const QByteArray &raw)
     QString compact = QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
     if (o.contains("ev")) {
         m_evCount++;
-        log("EV", ts() + QString::fromUtf8(" [EV ] %1").arg(compact));
+        /* SI3933 解码数据帧(ev=lf)：日志只显示 data 数据部分，屏蔽 bits/ev 等字段 */
+        if (o.value("ev").toString() == QString::fromUtf8("lf")) {
+            log("EV", ts() + QString::fromUtf8(" [SI3933] %1")
+                    .arg(o.value("data").toString()));
+        } else {
+            log("EV", ts() + QString::fromUtf8(" [EV ] %1").arg(compact));
+        }
         emit evFrame(o);
         return;   /* 主动上报帧不入配对队列 */
     }
