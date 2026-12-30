@@ -10,6 +10,7 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QPlainTextEdit>
 #include <QSpinBox>
 #include <QTextEdit>
 #include <QVBoxLayout>
@@ -33,7 +34,7 @@ void Si3933Module::buildUi()
     /* ---- 解码数据显示（只显示 data 部分，每行一条十六进制串） ---- */
     QGroupBox *dataBox = new QGroupBox(QString::fromUtf8(" 解码数据 (data) "), this);
     QVBoxLayout *dv = new QVBoxLayout(dataBox);
-    m_dataView = new QTextEdit(dataBox);
+    m_dataView = new QPlainTextEdit(dataBox);
     m_dataView->setReadOnly(true);
     m_dataView->setFont(QFont("Consolas", 11));
     m_dataView->setMinimumHeight(150);
@@ -237,7 +238,7 @@ void Si3933Module::onEvFrame(const QJsonObject &obj)
     if (obj.value("ev").toString() != QString::fromUtf8("lf")) return;
     QString data = obj.value("data").toString();
     if (data.isEmpty()) return;
-    m_dataView->append(data);
+    m_dataView->appendPlainText(data);
 }
 
 void Si3933Module::onClearData()

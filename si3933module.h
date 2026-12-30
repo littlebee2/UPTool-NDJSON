@@ -9,6 +9,7 @@ class QComboBox;
 class QPushButton;
 class QLabel;
 class QSpinBox;
+class QPlainTextEdit;
 class QTextEdit;
 
 /* 模块 2: SI3933 配置(profile 切换 + 解码阈值规则) */
@@ -39,7 +40,7 @@ private:
     QLabel     *m_profileState;
     QSpinBox   *m_b0min, *m_b0max, *m_b1min, *m_b1max, *m_idle, *m_minbits;
     QLabel     *m_ruleState;
-    QTextEdit  *m_dataView;                       /* SI3933 解码数据（只显示 data） */
+    QPlainTextEdit *m_dataView;                   /* SI3933 解码数据（只显示 data） */
     QTextEdit  *m_info;
 };
 
