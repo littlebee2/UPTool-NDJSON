@@ -1276,7 +1276,15 @@ void Si3933Module::onEvFrame(const QJsonObject &obj)
     if (obj.value("ev").toString() != QString::fromUtf8("lf")) return;
     QString data = obj.value("data").toString();
     if (data.isEmpty()) return;
-    m_dataView->appendPlainText(data);
+    int bits = obj.value("bits").toInt();
+    /* 连续 HEX -> 每字节加空格：LF_RECV_BITS: <bits> :B5 00 ... FE */
+    QString spaced;
+    for (int i = 0; i + 1 < data.size(); i += 2) {
+        if (i) spaced += ' ';
+        spaced += data.mid(i, 2).toUpper();
+    }
+    m_dataView->appendPlainText(
+        QString("LF_RECV_BITS: %1 :%2").arg(bits).arg(spaced));
 }
 
 void Si3933Module::onClearData()

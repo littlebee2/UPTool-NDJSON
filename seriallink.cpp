@@ -229,10 +229,17 @@ void SerialLink::processLine(const QByteArray &raw)
     QString compact = QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
     if (o.contains("ev")) {
         m_evCount++;
-        /* SI3933 解码数据帧(ev=lf)：日志只显示 data 数据部分，屏蔽 bits/ev 等字段 */
+        /* SI3933 解码数据帧(ev=lf)：按 LF_RECV_BITS: <bits> :<HEX 字节> 显示 */
         if (o.value("ev").toString() == QString::fromUtf8("lf")) {
-            log("EV", ts() + QString::fromUtf8(" [SI3933] %1")
-                    .arg(o.value("data").toString()));
+            QString data = o.value("data").toString();
+            int bits = o.value("bits").toInt();
+            QString spaced;
+            for (int i = 0; i + 1 < data.size(); i += 2) {
+                if (i) spaced += ' ';
+                spaced += data.mid(i, 2).toUpper();
+            }
+            log("EV", ts() + QString::fromUtf8(" LF_RECV_BITS: %1 :%2")
+                    .arg(bits).arg(spaced));
         } else {
             log("EV", ts() + QString::fromUtf8(" [EV ] %1").arg(compact));
         }
