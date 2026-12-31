@@ -144,8 +144,8 @@ void Si3933Module::buildUi()
     m_statusLabel = new QLabel(QString::fromUtf8("Ready · 打开后自动 Readout；控件即时写入，JSON 配置页可整份读写"), this);
     m_statusLabel->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
     bot->addWidget(m_statusLabel, 1);
-    QPushButton *readBtn = new QPushButton(QString::fromUtf8("Readout Registers"), this);
-    QPushButton *storeBtn = new QPushButton(QString::fromUtf8("Store Settings"), this);
+    QPushButton *readBtn = new QPushButton(QString::fromUtf8("回读配置 (Readout)"), this);
+    QPushButton *storeBtn = new QPushButton(QString::fromUtf8("下发配置 (Store)"), this);
     connect(readBtn, &QPushButton::clicked, this, &Si3933Module::onReadoutRegs);
     connect(storeBtn, &QPushButton::clicked, this, &Si3933Module::onStoreSettings);
     bot->addWidget(readBtn);
@@ -424,6 +424,20 @@ QWidget *Si3933Module::buildReceiverPage()
 
     scroll->setWidget(inner);
     pageLay->addWidget(scroll);
+
+    /* ---- Receiver 页内显式下发/回读按钮条（无需滚到底部或点菜单） ---- */
+    QHBoxLayout *applyBar = new QHBoxLayout();
+    applyBar->setContentsMargins(4, 4, 4, 0);
+    QPushButton *applyBtn = new QPushButton(QString::fromUtf8("下发配置到芯片"), page);
+    QPushButton *readBtn  = new QPushButton(QString::fromUtf8("从芯片回读配置"), page);
+    applyBtn->setStyleSheet(QString("background-color:%1;color:#ffffff;font-weight:bold;padding:5px 14px;")
+                            .arg(DarkTheme::ACCENT));
+    connect(applyBtn, &QPushButton::clicked, this, &Si3933Module::onStoreSettings);
+    connect(readBtn,  &QPushButton::clicked, this, &Si3933Module::onReadoutRegs);
+    applyBar->addStretch();
+    applyBar->addWidget(readBtn);
+    applyBar->addWidget(applyBtn);
+    pageLay->addLayout(applyBar);
 
     /* ---- 所有控件变更 -> 即时写寄存器（Automatic Update） ---- */
     auto bindChk = [this](QCheckBox *c) { connect(c, &QCheckBox::toggled, this, &Si3933Module::onUiChanged); };
@@ -717,7 +731,7 @@ void Si3933Module::regsToUi()
     m_syncing = false;
 }
 
-void Si3933Module::uiToRegs()
+QByteArray Si3933Module::buildTargetRegs()
 {
     QByteArray t = m_regs;
     int r0 = (unsigned char)t[0], r1 = (unsigned char)t[1], r2 = (unsigned char)t[2];
@@ -780,7 +794,40 @@ void Si3933Module::uiToRegs()
     t[4] = (char)r4; t[5] = (char)r5; t[6] = (char)r6; t[7] = (char)r7;
     t[8] = (char)r8; t[16] = (char)r16; t[17] = (char)r17;
     t[18] = (char)r18; t[19] = (char)r19;
-    writeRegsDiff(t);
+    return t;
+}
+
+/* 整份强制下发：用 si3933_config op=set 一次写入全部可写寄存器并回读校验。
+ * 相比逐寄存器 diff，避免 UI 镜像与芯片不同步时"改了却不写"的问题。 */
+void Si3933Module::storeAllRegs(const QByteArray &target)
+{
+    if (!ensureConnected()) return;
+    QJsonObject req;
+    req.insert("cmd", "si3933_config");
+    req.insert("op", "set");
+    int sent = 0;
+    for (int i = 0; i < 23; ++i) {
+        if (si3933RegReadOnly(i)) continue;
+        req.insert(QString("r%1").arg(i), (unsigned char)target[i]);
+        sent++;
+    }
+    QJsonObject r = m_link->request(req, 2500);
+    if (!r.contains("ok")) {
+        m_statusLabel->setText(QString::fromUtf8("[下发配置] 超时无应答，请检查串口/固件版本"));
+        return;
+    }
+    if (!r.value("ok").toBool()) {
+        m_statusLabel->setText(QString::fromUtf8("[下发配置] 失败: %1")
+                               .arg(r.value("err").toString()));
+        return;
+    }
+    m_syncing = true;
+    for (int i = 0; i < 23; ++i)
+        m_regs[i] = (char)(r.value(QString("r%1").arg(i)).toInt() & 0xFF);
+    regsToUi();
+    m_syncing = false;
+    m_statusLabel->setText(QString::fromUtf8("[下发配置] OK · 已写入 %1 个可写寄存器并回读校验")
+                           .arg(sent));
 }
 
 /* ==========================================================================
@@ -819,7 +866,10 @@ void Si3933Module::readAllRegs()
         return;
     }
     QString hex = r.value("regs").toString();
-    if (hex.size() < 46) return;
+    if (hex.size() < 46) {
+        m_statusLabel->setText(QString::fromUtf8("[回读配置] 应答寄存器数据不完整(%1 字符)").arg(hex.size()));
+        return;
+    }
     for (int i = 0; i < 23; ++i) {
         bool ok = false;
         int v = hex.mid(i * 2, 2).toInt(&ok, 16);
@@ -866,12 +916,21 @@ void Si3933Module::writeReg(int addr, int val)
 
 void Si3933Module::writeRegsDiff(const QByteArray &target)
 {
+    int ok = 0, fail = 0;
     for (int i = 0; i < 23; ++i) {
         if (si3933RegReadOnly(i)) continue;
-        if (target[i] != m_regs[i])
-            writeReg(i, (unsigned char)target[i]);
+        if (target[i] == m_regs[i]) continue;
+        writeReg(i, (unsigned char)target[i]);
+        if ((unsigned char)m_regs[i] == (unsigned char)target[i]) ok++;
+        else fail++;
     }
-    refreshStatus();
+    if (fail > 0)
+        m_statusLabel->setText(QString::fromUtf8("[即时写入] 成功 %1，失败 %2（可点「下发配置到芯片」重试）")
+                               .arg(ok).arg(fail));
+    else if (ok > 0)
+        m_statusLabel->setText(QString::fromUtf8("[即时写入] OK · 已写 %1 个寄存器").arg(ok));
+    else
+        refreshStatus();
 }
 
 void Si3933Module::refreshStatus()
@@ -892,7 +951,7 @@ void Si3933Module::onUiChanged()
 {
     if (m_syncing) return;
     if (!ensureConnected()) return;
-    uiToRegs();
+    writeRegsDiff(buildTargetRegs());
 }
 
 void Si3933Module::onReadoutRegs() { readAllRegs(); }
@@ -910,10 +969,7 @@ void Si3933Module::onConnectionChanged(bool connected, const QString &port)
 
 void Si3933Module::onStoreSettings()
 {
-    if (!ensureConnected()) return;
-    /* 将当前 UI 全部寄存器写一遍（官方 Store Settings 行为） */
-    uiToRegs();
-    m_statusLabel->setText(QString::fromUtf8("Store Settings 完成"));
+    storeAllRegs(buildTargetRegs());
 }
 
 void Si3933Module::sendDirect(int com, const QString &name)

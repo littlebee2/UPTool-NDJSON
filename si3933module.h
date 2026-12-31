@@ -81,7 +81,8 @@ private:
     void readAllRegs();
     void readOneReg(int addr);
     void regsToUi();
-    void uiToRegs();
+    QByteArray buildTargetRegs();
+    void storeAllRegs(const QByteArray &target);
     void writeReg(int addr, int val);
     void writeRegsDiff(const QByteArray &target);
     void sendDirect(int com, const QString &name);
