@@ -189,6 +189,40 @@ QHeaderView::section {
 QHeaderView::section:hover { background-color: #363c4a; }
 QTableCornerButton::section { background-color: #2b2f3a; border: 0; }
 
+/* 页签（QTabWidget / QTabBar）：暗色，选中态强调蓝下划线 */
+QTabWidget::pane {
+    background-color: #1c1f26;
+    border: 1px solid #363b47;
+    border-radius: 4px;
+    top: -1px;
+}
+QTabBar {
+    background-color: #181a20;
+    border-bottom: 1px solid #363b47;
+}
+QTabBar::tab {
+    background-color: #22252d;
+    color: #8b91a0;
+    border: 1px solid #363b47;
+    border-bottom: 0;
+    border-top-left-radius: 4px;
+    border-top-right-radius: 4px;
+    padding: 6px 16px;
+    margin-right: 2px;
+    font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    font-size: 12px;
+    min-width: 84px;
+}
+QTabBar::tab:hover { background-color: #2e3340; color: #d6dae3; }
+QTabBar::tab:selected {
+    background-color: #1c1f26;
+    color: #e2e6ef;
+    border-color: #3b82f6;
+    border-bottom: 2px solid #3b82f6;
+    font-weight: bold;
+}
+QTabBar::tab:!selected { margin-top: 2px; }
+
 /* 导航列表（主导航与模块内子导航统一） */
 QListWidget {
     background-color: #1e2129;

@@ -10,6 +10,8 @@
 #include <QHeaderView>
 #include <QKeySequence>
 #include <QMenu>
+#include <QFile>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -24,6 +26,7 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QTabWidget>
+#include <QTextStream>
 #include <QTimer>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -116,6 +119,7 @@ void Si3933Module::buildUi()
     m_tabs = new QTabWidget(this);
     m_tabs->addTab(buildReceiverPage(), QString::fromUtf8("Receiver"));
     m_tabs->addTab(buildRegMapPage(), QString::fromUtf8("Register Map"));
+    m_tabs->addTab(buildJsonPage(), QString::fromUtf8("JSON 配置"));
 
     QWidget *dataPage = new QWidget(m_tabs);
     QVBoxLayout *dv = new QVBoxLayout(dataPage);
@@ -137,7 +141,7 @@ void Si3933Module::buildUi()
 
     /* ---- 底部状态栏 ---- */
     QHBoxLayout *bot = new QHBoxLayout();
-    m_statusLabel = new QLabel(QString::fromUtf8("Ready · 打开后自动 Readout Registers；勾选/切换控件即时写入芯片"), this);
+    m_statusLabel = new QLabel(QString::fromUtf8("Ready · 打开后自动 Readout；控件即时写入，JSON 配置页可整份读写"), this);
     m_statusLabel->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
     bot->addWidget(m_statusLabel, 1);
     QPushButton *readBtn = new QPushButton(QString::fromUtf8("Readout Registers"), this);
@@ -527,6 +531,116 @@ QWidget *Si3933Module::buildRegMapPage()
 }
 
 /* ==========================================================================
+ * JSON 配置页：整份 SI3933 配置一次读取 / 下发（扁平键值 r0..r22）
+ * ========================================================================== */
+QWidget *Si3933Module::buildJsonPage()
+{
+    QWidget *page = new QWidget(m_tabs);
+    QVBoxLayout *v = new QVBoxLayout(page);
+
+    QLabel *tip = new QLabel(QString::fromUtf8(
+        "一份 JSON 即为整片 SI3933 配置（r0..r22，十进制 0..255）。"
+        "「读取配置」从芯片回读整份；「下发配置」写入可写寄存器，只读项自动跳过。"), page);
+    tip->setWordWrap(true);
+    tip->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
+    v->addWidget(tip);
+
+    QLabel *roTip = new QLabel(QString::fromUtf8(
+        "只读寄存器（下发时忽略）：R10 R11 R12 R13 R14 R15 R20 R22"), page);
+    roTip->setStyleSheet(QString("color:%1;").arg(DarkTheme::ERR));
+    v->addWidget(roTip);
+
+    m_jsonEdit = new QPlainTextEdit(page);
+    m_jsonEdit->setFont(QFont("Consolas", 10));
+    m_jsonEdit->setPlaceholderText(QString::fromUtf8(
+        "{\n  \"r0\": 206,\n  ...\n}\n\n点击「读取配置」获取当前芯片配置，或粘贴 JSON 后点「下发配置」"));
+    v->addWidget(m_jsonEdit, 1);
+
+    QHBoxLayout *btn = new QHBoxLayout();
+    QPushButton *readBtn   = new QPushButton(QString::fromUtf8("读取配置 (get)"), page);
+    QPushButton *applyBtn  = new QPushButton(QString::fromUtf8("下发配置 (set)"), page);
+    QPushButton *importBtn = new QPushButton(QString::fromUtf8("导入 JSON 文件"), page);
+    QPushButton *exportBtn = new QPushButton(QString::fromUtf8("导出 JSON 文件"), page);
+    btn->addWidget(readBtn);
+    btn->addWidget(applyBtn);
+    btn->addStretch();
+    btn->addWidget(importBtn);
+    btn->addWidget(exportBtn);
+    connect(readBtn,   &QPushButton::clicked, this, &Si3933Module::onJsonRead);
+    connect(applyBtn,  &QPushButton::clicked, this, &Si3933Module::onJsonApply);
+    connect(importBtn, &QPushButton::clicked, this, &Si3933Module::onJsonImport);
+    connect(exportBtn, &QPushButton::clicked, this, &Si3933Module::onJsonExport);
+    v->addLayout(btn);
+
+    m_jsonStatus = new QLabel(QString::fromUtf8("就绪"), page);
+    m_jsonStatus->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
+    v->addWidget(m_jsonStatus);
+    return page;
+}
+
+void Si3933Module::regsToJson()
+{
+    QJsonObject obj;
+    for (int i = 0; i < 23; ++i)
+        obj.insert(QString("r%1").arg(i), (unsigned char)m_regs[i]);
+    QJsonDocument doc(obj);
+    QSignalBlocker b(m_jsonEdit);
+    m_jsonEdit->setPlainText(QString::fromUtf8(doc.toJson(QJsonDocument::Indented).trimmed()));
+}
+
+bool Si3933Module::applyJson(const QString &text, QString *err)
+{
+    QJsonParseError pe;
+    QJsonDocument doc = QJsonDocument::fromJson(text.toUtf8(), &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject())
+    {
+        if (err) *err = QString::fromUtf8("JSON 格式错误: %1").arg(pe.errorString());
+        return false;
+    }
+    QJsonObject obj = doc.object();
+    QJsonObject req;
+    req.insert("cmd", "si3933_config");
+    req.insert("op", "set");
+    int sent = 0, skipped = 0;
+    for (int i = 0; i < 23; ++i)
+    {
+        QString k = QString("r%1").arg(i);
+        if (!obj.contains(k)) continue;
+        if (si3933RegReadOnly(i)) { skipped++; continue; }
+        bool ok = false;
+        int val = obj.value(k).toVariant().toInt(&ok);
+        if (!ok || val < 0 || val > 255)
+        {
+            if (err) *err = QString::fromUtf8("%1 值超出 0..255 或不是整数").arg(k);
+            return false;
+        }
+        req.insert(k, val);
+        sent++;
+    }
+    if (sent == 0)
+    {
+        if (err) *err = QString::fromUtf8("没有可下发的寄存器（全部缺省或只读）");
+        return false;
+    }
+    QJsonObject r = m_link->request(req, 2500);
+    if (!r.value("ok").toBool())
+    {
+        if (err) *err = r.contains("err") ? r.value("err").toString()
+                                          : QString::fromUtf8("超时无应答");
+        return false;
+    }
+    m_syncing = true;
+    for (int i = 0; i < 23; ++i)
+        m_regs[i] = (char)(r.value(QString("r%1").arg(i)).toInt() & 0xFF);
+    regsToUi();
+    m_syncing = false;
+    int fwSkipped = r.value("skipped").toInt();
+    m_jsonStatus->setText(QString::fromUtf8("下发成功：写入 %1 个，只读跳过 %2 个")
+                          .arg(sent).arg(skipped + fwSkipped));
+    return true;
+}
+
+/* ==========================================================================
  * 寄存器 <-> UI 同步
  * ========================================================================== */
 void Si3933Module::regsToUi()
@@ -598,6 +712,7 @@ void Si3933Module::regsToUi()
         m_regTable->item(i, 2)->setText(
             QString("%1").arg((unsigned char)r[i], 2, 16, QChar('0')).toUpper());
     }
+    regsToJson();
     refreshStatus();
     m_syncing = false;
 }
@@ -832,6 +947,57 @@ void Si3933Module::onCalibrateRc()
 void Si3933Module::onShowRegMap()
 {
     m_tabs->setCurrentIndex(1);
+}
+
+void Si3933Module::onJsonRead()
+{
+    if (!ensureConnected()) return;
+    readAllRegs();
+    m_jsonStatus->setText(QString::fromUtf8("已从芯片读取整份配置 (r0..r22)"));
+}
+
+void Si3933Module::onJsonApply()
+{
+    if (!ensureConnected()) return;
+    QString err;
+    if (!applyJson(m_jsonEdit->toPlainText(), &err))
+        m_jsonStatus->setText(QString::fromUtf8("下发失败：%1").arg(err));
+}
+
+void Si3933Module::onJsonImport()
+{
+    QString path = QFileDialog::getOpenFileName(this,
+        QString::fromUtf8("导入 SI3933 配置 JSON"), QString(),
+        QString::fromUtf8("JSON 文件 (*.json);;所有文件 (*)"));
+    if (path.isEmpty()) return;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+    {
+        m_jsonStatus->setText(QString::fromUtf8("导入失败：无法打开文件"));
+        return;
+    }
+    QTextStream ts(&f);
+    ts.setCodec("UTF-8");
+    m_jsonEdit->setPlainText(ts.readAll());
+    m_jsonStatus->setText(QString::fromUtf8("已导入 %1，点「下发配置」写入芯片").arg(path));
+}
+
+void Si3933Module::onJsonExport()
+{
+    QString path = QFileDialog::getSaveFileName(this,
+        QString::fromUtf8("导出 SI3933 配置 JSON"), QString("si3933_config.json"),
+        QString::fromUtf8("JSON 文件 (*.json);;所有文件 (*)"));
+    if (path.isEmpty()) return;
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate))
+    {
+        m_jsonStatus->setText(QString::fromUtf8("导出失败：无法写入文件"));
+        return;
+    }
+    QTextStream ts(&f);
+    ts.setCodec("UTF-8");
+    ts << m_jsonEdit->toPlainText() << "\n";
+    m_jsonStatus->setText(QString::fromUtf8("已导出 %1").arg(path));
 }
 
 void Si3933Module::onAbout()

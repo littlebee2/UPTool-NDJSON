@@ -51,6 +51,10 @@ private slots:
     void onClearFalseWake();
     void onCalibrateRc();
     void onShowRegMap();
+    void onJsonRead();
+    void onJsonApply();
+    void onJsonExport();
+    void onJsonImport();
     void onAbout();
     void onAutoReadout();
     void onConnectionChanged(bool connected, const QString &port);
@@ -67,6 +71,9 @@ private:
     void buildUi();
     QWidget *buildReceiverPage();
     QWidget *buildRegMapPage();
+    QWidget *buildJsonPage();
+    void regsToJson();
+    bool applyJson(const QString &text, QString *err);
     bool ensureConnected();
     void showResult(const QJsonObject &r, const QString &action);
 
@@ -128,8 +135,10 @@ private:
     QComboBox *m_cap1, *m_cap2, *m_cap3;          /* R17 / R18 / R19 <4:0> */
     QComboBox *m_artWakeup;                       /* R8<2:0> */
 
-    /* ---- 寄存器表页 / 解码数据 ---- */
+    /* ---- 寄存器表页 / JSON 配置页 / 解码数据 ---- */
     QTableWidget *m_regTable;
+    QPlainTextEdit *m_jsonEdit;
+    QLabel *m_jsonStatus;
     QPlainTextEdit *m_dataView;
     QTabWidget *m_tabs;
 };
