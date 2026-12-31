@@ -667,8 +667,9 @@ QWidget *Si3933Module::buildRulePage()
 
     QLabel *tip = new QLabel(QString::fromUtf8(
         "下位机 DAT 引脚高电平脉宽判决规则：bit0 / bit1 的高电平取值范围（µs）。"
-        "连接串口后自动读取当前规则；「复原默认」恢复为 bit0 30..80µs、bit1 110..180µs、"
-        "idle>200µs、minbits=5。"), page);
+        "开启「自动学习」后，下位机独立统计真实高电平脉宽，用 Otsu 双峰自适应推导门限——"
+        "初始门限即使错了，收到足够真实脉宽后会自动收敛到正确解码。"
+        "「复原默认」恢复为 bit0 30..80µs、bit1 110..180µs、idle>200µs、minbits=5。"), page);
     tip->setWordWrap(true);
     tip->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
     v->addWidget(tip);
@@ -725,6 +726,29 @@ QWidget *Si3933Module::buildRulePage()
     m_ruleStatus = new QLabel(QString::fromUtf8("就绪"), page);
     m_ruleStatus->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
     v->addWidget(m_ruleStatus);
+
+    /* ---- 自动学习高电平门限 ---- */
+    QGroupBox *learnBox = new QGroupBox(QString::fromUtf8(" 自动学习高电平门限 "), page);
+    QVBoxLayout *lv = new QVBoxLayout(learnBox);
+    m_autoLearn = new QCheckBox(QString::fromUtf8("启用自动学习（初始门限错也能自动收敛到正确解码）"), learnBox);
+    m_autoLearn->setChecked(true);
+    lv->addWidget(m_autoLearn);
+    QHBoxLayout *lbtn = new QHBoxLayout();
+    QPushButton *learnNowBtn  = new QPushButton(QString::fromUtf8("立即学习一次"), learnBox);
+    QPushButton *learnResetBtn = new QPushButton(QString::fromUtf8("清空学习记录"), learnBox);
+    lbtn->addWidget(learnNowBtn);
+    lbtn->addWidget(learnResetBtn);
+    lbtn->addStretch();
+    lv->addLayout(lbtn);
+    m_learnStatus = new QLabel(QString::fromUtf8("自动学习：开启 · 等待连接"), learnBox);
+    m_learnStatus->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
+    m_learnStatus->setWordWrap(true);
+    lv->addWidget(m_learnStatus);
+    connect(m_autoLearn,    &QCheckBox::toggled, this, &Si3933Module::onAutoLearnToggled);
+    connect(learnNowBtn,    &QPushButton::clicked, this, &Si3933Module::onLearnNow);
+    connect(learnResetBtn,  &QPushButton::clicked, this, &Si3933Module::onLearnReset);
+    v->addWidget(learnBox);
+
     v->addStretch();
     return page;
 }
@@ -757,6 +781,16 @@ void Si3933Module::readRule()
                           .arg(m_b0min->value()).arg(m_b0max->value())
                           .arg(m_b1min->value()).arg(m_b1max->value())
                           .arg(m_idle->value()).arg(m_minbits->value()));
+    /* 同步自动学习开关与状态 */
+    {
+        QSignalBlocker b(m_autoLearn);
+        m_autoLearn->setChecked(r.value("auto").toBool());
+    }
+    m_learnStatus->setText(QString::fromUtf8(
+        "自动学习：%1 · %2 · 样本=%3 · 学习轮次=%4")
+        .arg(r.value("auto").toBool() ? QString::fromUtf8("开启") : QString::fromUtf8("关闭"))
+        .arg(r.value("learned").toBool() ? QString::fromUtf8("已收敛") : QString::fromUtf8("学习中"))
+        .arg(r.value("samples").toInt()).arg(r.value("rounds").toInt()));
 }
 
 /* ==========================================================================
@@ -1134,6 +1168,39 @@ void Si3933Module::onRuleReset()
     req.insert("default", 1);
     QJsonObject r = m_link->request(req, 1500);
     showResult(r, QString::fromUtf8("复原默认解码规则"));
+    if (r.value("ok").toBool()) readRule();
+}
+
+void Si3933Module::onAutoLearnToggled(bool on)
+{
+    if (!ensureConnected()) return;
+    QJsonObject req;
+    req.insert("cmd", "set_rule");
+    req.insert("auto", on ? 1 : 0);
+    QJsonObject r = m_link->request(req, 1500);
+    showResult(r, QString::fromUtf8(on ? "开启自动学习" : "关闭自动学习"));
+    if (r.value("ok").toBool()) readRule();
+}
+
+void Si3933Module::onLearnNow()
+{
+    if (!ensureConnected()) return;
+    QJsonObject req;
+    req.insert("cmd", "set_rule");
+    req.insert("learn", 1);
+    QJsonObject r = m_link->request(req, 1500);
+    showResult(r, QString::fromUtf8("立即学习"));
+    if (r.value("ok").toBool()) readRule();
+}
+
+void Si3933Module::onLearnReset()
+{
+    if (!ensureConnected()) return;
+    QJsonObject req;
+    req.insert("cmd", "set_rule");
+    req.insert("learnreset", 1);
+    QJsonObject r = m_link->request(req, 1500);
+    showResult(r, QString::fromUtf8("清空学习记录"));
     if (r.value("ok").toBool()) readRule();
 }
 

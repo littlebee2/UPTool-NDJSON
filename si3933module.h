@@ -58,6 +58,9 @@ private slots:
     void onRuleRead();
     void onRuleApply();
     void onRuleReset();
+    void onAutoLearnToggled(bool on);
+    void onLearnNow();
+    void onLearnReset();
     void onAbout();
     void onAutoReadout();
     void onConnectionChanged(bool connected, const QString &port);
@@ -147,6 +150,8 @@ private:
     QLabel *m_jsonStatus;
     QSpinBox *m_b0min, *m_b0max, *m_b1min, *m_b1max, *m_idle, *m_minbits;
     QLabel *m_ruleStatus;
+    QCheckBox *m_autoLearn;
+    QLabel *m_learnStatus;
     QPlainTextEdit *m_dataView;
     QTabWidget *m_tabs;
 };
