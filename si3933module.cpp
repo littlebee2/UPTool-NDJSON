@@ -13,11 +13,14 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QFuture>
+#include <QFutureWatcher>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QMap>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -26,12 +29,14 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStandardPaths>
 #include <QTabWidget>
 #include <QTextStream>
 #include <QTimer>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
+#include <QtConcurrent/QtConcurrentRun>
 
 /* ---------------- 位操作辅助 ---------------- */
 static inline int gb(int v, int hi, int lo) { return (v >> lo) & ((1 << (hi - lo + 1)) - 1); }
@@ -132,6 +137,9 @@ void Si3933Module::buildUi()
     m_dataView->setFont(QFont("Consolas", 11));
     db->addWidget(m_dataView);
     QHBoxLayout *dbtn = new QHBoxLayout();
+    QPushButton *exportUlpBtn = new QPushButton(QString::fromUtf8("导出 ULP 文件 (trpee.c)"), dataBox);
+    connect(exportUlpBtn, &QPushButton::clicked, this, &Si3933Module::onExportUlp);
+    dbtn->addWidget(exportUlpBtn);
     dbtn->addStretch();
     QPushButton *clearDataBtn = new QPushButton(QString::fromUtf8("清空数据"), dataBox);
     connect(clearDataBtn, &QPushButton::clicked, this, &Si3933Module::onClearData);
@@ -1357,4 +1365,130 @@ void Si3933Module::onEvFrame(const QJsonObject &obj)
 void Si3933Module::onClearData()
 {
     m_dataView->clear();
+}
+
+/* 将「解码数据」页的 LF_RECV_BITS 行解析生成 ULP 存储初始化 C 文件（后台线程执行） */
+QStringList Si3933Module::processSplitUlpData(const QString &text)
+{
+    QStringList ret;
+    QMap<uint16_t, uint32_t> map;
+    if (text.trimmed().isEmpty()) return ret;
+
+    ret.append("#include \"types.h\"");
+    ret.append("#include \"defs.h\"");
+    ret.append("");
+    ret.append("#if   defined(HT2E_INIT)");
+    ret.append("#elif defined(HT3_INIT)");
+    ret.append("#elif defined(HTPRO_INIT)");
+    ret.append("#elif defined(HTAES_INIT)");
+    ret.append("#elif defined(GENERIC_TRANSPONDER)");
+    ret.append("#elif defined(ULPEE_DELIVERY_DEFAULTS)");
+    ret.append("#else");
+    ret.append("#warning \"No initialization of transponder related ULPEE memory selected.\"");
+    ret.append("#endif");
+    ret.append("#define LFTEN  0x00000001");
+    ret.append("#define LFTDIS 0x00000000");
+
+    uint16_t page = 0;
+    uint32_t page1ff = 0;
+    QStringList lines = text.split('\n');
+    foreach (const QString &line, lines) {
+        QStringList parts = line.split(':');
+        if (parts.size() < 3) continue;
+        int bits = parts.at(1).trimmed().toInt();
+        if (bits != 160 && bits != 176) continue;
+        QByteArray data = QByteArray::fromHex(parts.at(2).trimmed().toLatin1());
+        if (bits == 160) {
+            if (data.size() < 20) continue;
+            quint8 b0 = static_cast<quint8>(data.at(0));
+            bool start = (b0 >= 0x25 && b0 <= 0x2C) || b0 == 0x73 || b0 == 0x74
+                         || b0 == 0x75 || b0 == 0x76;
+            if (!start) continue;
+            if (b0 == 0x25 || b0 == 0x73 || b0 == 0x75) page = 0;
+            for (uint8_t i = 0; i < 4; i++) {
+                uint32_t val = 0;
+                /* quint8 强制转换，确保 0-255 无符号，避免有符号右移/或运算出错 */
+                val |= (static_cast<quint32>(static_cast<quint8>(data[4 * i + 1])) << 24);
+                val |= (static_cast<quint32>(static_cast<quint8>(data[4 * i + 2])) << 16);
+                val |= (static_cast<quint32>(static_cast<quint8>(data[4 * i + 3])) << 8);
+                val |= (static_cast<quint32>(static_cast<quint8>(data[4 * i + 4])));
+                map.insert(page, val);
+                if (page == 0) page1ff = val;
+                page++;
+            }
+        } else { /* 176 bit */
+            if (data.size() < 22) continue;
+            if (static_cast<quint8>(data.at(0)) == 0x4D) {
+                quint8 b18 = static_cast<quint8>(data.at(18));
+                if (b18 != 0x01 && b18 != 0x06 && b18 != 0x0e) {
+                    uint16_t addr = 0;
+                    addr |= static_cast<quint16>(static_cast<quint8>(data.at(4))) << 8;
+                    addr |= static_cast<quint16>(static_cast<quint8>(data.at(3)));
+                    uint32_t val = 0;
+                    val |= (static_cast<quint32>(static_cast<quint8>(data[5])) << 24);
+                    val |= (static_cast<quint32>(static_cast<quint8>(data[6])) << 16);
+                    val |= (static_cast<quint32>(static_cast<quint8>(data[7])) << 8);
+                    val |= (static_cast<quint32>(static_cast<quint8>(data[8])));
+                    map.insert(addr, val);
+                }
+            }
+        }
+    }
+
+    for (const auto &key : map.keys()) {
+        ret.append(QString("ulp32_t  chess_storage(ULP:0x%1) EE_PAGE%1 =")
+                   .arg(key, 0, 16, QChar('0'))
+                   + QString("0x%1").arg(map[key], 8, 16, QChar('0')).toLower() + ";");
+    }
+
+    ret.append(QString("ulp32_t  chess_storage(ULP:0x1FF) EE_PAGE1FF = ")
+               + QString("0x%1").arg(page1ff, 8, 16, QChar('0')).toLower() + ";");
+    ret.append("ulp32_t  chess_storage(ULP:0x3D0) ULP_3D0 = 0x00000090;");
+    ret.append("/*LF_HF_CONFIG */");
+    ret.append("ulp32_t  chess_storage(ULP:0x3D1) Warmboot = 0x00000000;");
+    ret.append("/*EROM写入权限*/");
+    ret.append("ulp32_t  chess_storage(ULP:0x3D3) Jurisdiction = 0x00000080;");
+    ret.append("ulp32_t  chess_storage(ULP:0x3D4) ULP_3D4 = 0x00007444;");
+    return ret;
+}
+
+void Si3933Module::onExportUlp()
+{
+    QString text = m_dataView->toPlainText();
+    if (text.trimmed().isEmpty()) {
+        QMessageBox::information(this, QString::fromUtf8("提示"),
+                                 QString::fromUtf8("没有可保存的数据"));
+        return;
+    }
+
+    /* 后台线程解析，避免大批量数据时卡住 UI */
+    QFuture<QStringList> future = QtConcurrent::run(&Si3933Module::processSplitUlpData, text);
+    QFutureWatcher<QStringList> *watcher = new QFutureWatcher<QStringList>(this);
+    connect(watcher, &QFutureWatcher<QStringList>::finished, this, [=]() {
+        QStringList ret = future.result();
+        watcher->deleteLater();
+        if (ret.isEmpty()) return;
+
+        int result = QMessageBox::question(this, QString::fromUtf8("是否另存为"),
+                                           QString::fromUtf8("确定保存文件，自动保存到桌面"),
+                                           QMessageBox::Yes | QMessageBox::No);
+        if (result != QMessageBox::Yes) return;
+
+        QString desktop = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+        if (desktop.isEmpty()) desktop = QStringLiteral("C:/Users/cg/Desktop");
+        QString fileName = desktop + QStringLiteral("/trpee.c");
+        QFile newFile(fileName);
+        if (!newFile.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+            QMessageBox::warning(this, QString::fromUtf8("保存失败"),
+                                 QString::fromUtf8("无法写入：%1").arg(fileName));
+            return;
+        }
+        QTextStream ts(&newFile);
+        ts.setCodec("UTF-8");
+        ts << ret.join('\n');
+        newFile.close();
+        m_statusLabel->setText(QString::fromUtf8("[导出 ULP] 已保存到 %1（%2 行）")
+                               .arg(fileName).arg(ret.size()));
+    });
+    watcher->setFuture(future);
 }

@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
 #include <QPoint>
 #include <QVector>
 
@@ -69,6 +70,7 @@ private slots:
     /* 解码数据 */
     void onEvFrame(const QJsonObject &obj);
     void onClearData();
+    void onExportUlp();
     /* 寄存器表手动编辑 / 回读 */
     void onRegCellChanged(int row, int col);
     void onRegTableMenu(const QPoint &pos);
@@ -79,6 +81,7 @@ private:
     QWidget *buildRegMapPage();
     QWidget *buildJsonPage();
     QWidget *buildRulePage();
+    static QStringList processSplitUlpData(const QString &text);
     void readRule();
     void regsToJson();
     bool applyJson(const QString &text, QString *err);

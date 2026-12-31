@@ -28,7 +28,7 @@ if errorlevel 1 goto :fail
 
 echo [3/3] Deploy Qt runtime ...
 windeployqt --no-translations --no-compiler-runtime build\uart1_json_qt.exe
-copy /Y "%QT%\bin\Qt5Core.dll" "%QT%\bin\Qt5Gui.dll" "%QT%\bin\Qt5Widgets.dll" "%QT%\bin\Qt5SerialPort.dll" "%QT%\bin\Qt5Svg.dll" build\ >nul
+copy /Y "%QT%\bin\Qt5Core.dll" "%QT%\bin\Qt5Gui.dll" "%QT%\bin\Qt5Widgets.dll" "%QT%\bin\Qt5SerialPort.dll" "%QT%\bin\Qt5Svg.dll" "%QT%\bin\Qt5Concurrent.dll" build\ >nul
 copy /Y "%MINGW%\libgcc_s_seh-1.dll" "%MINGW%\libstdc++-6.dll" "%MINGW%\libwinpthread-1.dll" build\ >nul
 copy /Y "%QT%\plugins\platforms\qoffscreen.dll" build\platforms\ >nul
 echo.

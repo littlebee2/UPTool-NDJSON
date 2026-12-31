@@ -14,7 +14,7 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent),
       m_link(new SerialLink(this))
 {
-    setWindowTitle(QString::fromUtf8("CG 上位机 · NDJSON 调试工具"));
+    setWindowTitle(QString::fromUtf8("小老弟，还得练"));
     resize(1160, 760);
     setMinimumSize(940, 640);
     buildUi();
