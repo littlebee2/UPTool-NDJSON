@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(uart1_json_qt LANGUAGES CXX)
+project(uart1_json_qt LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,5 +21,8 @@ add_executable(uart1_json_qt
     si3933module.h si3933module.cpp
     cmt2300module.h cmt2300module.cpp
     icon.qrc
+    appicon.rc
 )
+# Windows 可执行文件图标（appicon.rc -> windres 嵌入，资源管理器/任务栏显示）
+set_target_properties(uart1_json_qt PROPERTIES WIN32_EXECUTABLE TRUE)
 target_link_libraries(uart1_json_qt PRIVATE Qt5::Widgets Qt5::SerialPort Qt5::Svg Qt5::Concurrent)
