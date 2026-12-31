@@ -794,11 +794,17 @@ void Si3933Module::readRule()
         QSignalBlocker b(m_autoLearn);
         m_autoLearn->setChecked(r.value("auto").toBool());
     }
-    m_learnStatus->setText(QString::fromUtf8(
-        "自动学习：%1 · %2 · 样本=%3 · 学习轮次=%4")
-        .arg(r.value("auto").toBool() ? QString::fromUtf8("开启") : QString::fromUtf8("关闭"))
-        .arg(r.value("learned").toBool() ? QString::fromUtf8("已收敛") : QString::fromUtf8("学习中"))
-        .arg(r.value("samples").toInt()).arg(r.value("rounds").toInt()));
+    {
+        int skips = r.value("skips").toInt();
+        QString state = r.value("learned").toBool()
+                        ? (skips >= 4 ? QString::fromUtf8("已稳定(参数锁定)") : QString::fromUtf8("已收敛"))
+                        : QString::fromUtf8("学习中");
+        m_learnStatus->setText(QString::fromUtf8(
+            "自动学习：%1 · %2 · 样本=%3 · 更新=%4 · 稳定跳过=%5")
+            .arg(r.value("auto").toBool() ? QString::fromUtf8("开启") : QString::fromUtf8("关闭"))
+            .arg(state)
+            .arg(r.value("samples").toInt()).arg(r.value("rounds").toInt()).arg(skips));
+    }
 }
 
 /* ==========================================================================
