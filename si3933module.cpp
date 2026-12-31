@@ -666,7 +666,7 @@ bool Si3933Module::applyJson(const QString &text, QString *err)
 
 /* ==========================================================================
  * 解码规则页：bit0 / bit1 高电平脉宽判决门限（get_rule / set_rule）
- * 默认：bit0 30..80us, bit1 110..180us, idle>200us, minbits=5
+ * 默认：bit0 30..80us, bit1 85..180us, idle>200us, minbits=5
  * ========================================================================== */
 QWidget *Si3933Module::buildRulePage()
 {
@@ -677,7 +677,7 @@ QWidget *Si3933Module::buildRulePage()
         "下位机 DAT 引脚高电平脉宽判决规则：bit0 / bit1 的高电平取值范围（µs）。"
         "开启「自动学习」后，下位机独立统计真实高电平脉宽，用 Otsu 双峰自适应推导门限——"
         "初始门限即使错了，收到足够真实脉宽后会自动收敛到正确解码。"
-        "「复原默认」恢复为 bit0 30..80µs、bit1 110..180µs、idle>200µs、minbits=5。"), page);
+        "「复原默认」恢复为 bit0 30..80µs、bit1 85..180µs、idle>200µs、minbits=5。"), page);
     tip->setWordWrap(true);
     tip->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
     v->addWidget(tip);
@@ -696,7 +696,7 @@ QWidget *Si3933Module::buildRulePage()
     };
     m_b0min   = mkSpin(30, 1, 100000);
     m_b0max   = mkSpin(80, 1, 100000);
-    m_b1min   = mkSpin(110, 1, 100000);
+    m_b1min   = mkSpin(85, 1, 100000);
     m_b1max   = mkSpin(180, 1, 100000);
     m_idle    = mkSpin(200, 1, 100000);
     m_minbits = mkSpin(5, 1, 64);
