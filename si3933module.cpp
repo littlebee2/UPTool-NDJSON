@@ -757,6 +757,20 @@ QWidget *Si3933Module::buildRulePage()
     connect(learnResetBtn,  &QPushButton::clicked, this, &Si3933Module::onLearnReset);
     v->addWidget(learnBox);
 
+    /* ---- 采样降频（帧首误判排查） ---- */
+    QGroupBox *sampleBox = new QGroupBox(QString::fromUtf8(" 采样降频（帧首 0x84→0x04 排查） "), page);
+    QVBoxLayout *sv = new QVBoxLayout(sampleBox);
+    m_idleDownsample = new QCheckBox(
+        QString::fromUtf8("启用空闲降频（空闲 50µs / 活动 10µs，省 CPU；取消勾选=常驻 10µs 高频）"), sampleBox);
+    m_idleDownsample->setChecked(true);
+    sv->addWidget(m_idleDownsample);
+    m_sampleStatus = new QLabel(QString::fromUtf8("空闲采样：50µs（降频开启）· 连接后自动同步"), sampleBox);
+    m_sampleStatus->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
+    m_sampleStatus->setWordWrap(true);
+    sv->addWidget(m_sampleStatus);
+    connect(m_idleDownsample, &QCheckBox::toggled, this, &Si3933Module::onIdleDownsampleToggled);
+    v->addWidget(sampleBox);
+
     v->addStretch();
     return page;
 }
@@ -804,6 +818,16 @@ void Si3933Module::readRule()
             .arg(r.value("auto").toBool() ? QString::fromUtf8("开启") : QString::fromUtf8("关闭"))
             .arg(state)
             .arg(r.value("samples").toInt()).arg(r.value("rounds").toInt()).arg(skips));
+    }
+    /* 同步空闲降频开关与状态（旧固件无 idle_sample 字段时保持默认） */
+    if (r.contains("idle_sample"))
+    {
+        int isus = r.value("idle_sample").toInt();
+        QSignalBlocker b(m_idleDownsample);
+        m_idleDownsample->setChecked(isus > 0);
+        m_sampleStatus->setText(isus > 0
+            ? QString::fromUtf8("空闲采样：%1µs（降频开启，活动 10µs）").arg(isus)
+            : QString::fromUtf8("空闲降频已关闭 · 常驻 10µs 高频采样（用于验证帧首误判）"));
     }
 }
 
@@ -1215,6 +1239,21 @@ void Si3933Module::onLearnReset()
     req.insert("learnreset", 1);
     QJsonObject r = m_link->request(req, 1500);
     showResult(r, QString::fromUtf8("清空学习记录"));
+    if (r.value("ok").toBool()) readRule();
+}
+
+void Si3933Module::onIdleDownsampleToggled(bool on)
+{
+    if (!ensureConnected()) return;
+    QJsonObject req;
+    req.insert("cmd", "set_rule");
+    req.insert("idle_sample", on ? 50 : 0);
+    QJsonObject r = m_link->request(req, 1500);
+    if (!r.value("ok").toBool()) {
+        QSignalBlocker b(m_idleDownsample);
+        m_idleDownsample->setChecked(!on);
+    }
+    showResult(r, QString::fromUtf8(on ? "启用空闲降频(50µs)" : "关闭空闲降频(常驻10µs)"));
     if (r.value("ok").toBool()) readRule();
 }
 

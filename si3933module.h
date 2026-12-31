@@ -62,6 +62,7 @@ private slots:
     void onAutoLearnToggled(bool on);
     void onLearnNow();
     void onLearnReset();
+    void onIdleDownsampleToggled(bool on);
     void onAbout();
     void onAutoReadout();
     void onConnectionChanged(bool connected, const QString &port);
@@ -155,6 +156,8 @@ private:
     QLabel *m_ruleStatus;
     QCheckBox *m_autoLearn;
     QLabel *m_learnStatus;
+    QCheckBox *m_idleDownsample;
+    QLabel *m_sampleStatus;
     QPlainTextEdit *m_dataView;
     QTabWidget *m_tabs;
 };
