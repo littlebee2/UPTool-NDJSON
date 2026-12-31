@@ -142,16 +142,23 @@ QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
     border-top: 5px solid #9aa2b2; width: 0; height: 0;
 }
 
-/* 复选框 */
+/* 复选框：勾选态用蓝色底 + 白色对勾，未勾选深色底，状态一眼可辨 */
 QCheckBox { color: #d6dae3; spacing: 6px; }
 QCheckBox::indicator {
-    width: 15px; height: 15px;
-    border: 1px solid #4a5263;
+    width: 16px; height: 16px;
+    border: 1px solid #5a6478;
     border-radius: 3px;
     background: #1c1f26;
 }
-QCheckBox::indicator:hover { border-color: #6b768c; }
-QCheckBox::indicator:checked { background: #3b82f6; border-color: #3b82f6; }
+QCheckBox::indicator:hover { border-color: #7d89a0; }
+QCheckBox::indicator:checked {
+    background: #3b82f6;
+    border: 1px solid #3b82f6;
+    image: url(:/check.png);
+}
+QCheckBox::indicator:checked:hover { background: #4b8df8; border-color: #4b8df8; }
+QCheckBox::indicator:pressed { background: #2563eb; }
+QCheckBox::indicator:disabled { background: #242730; border-color: #333844; }
 
 /* 日志 / 只读文本区 */
 QTextEdit, QPlainTextEdit {
