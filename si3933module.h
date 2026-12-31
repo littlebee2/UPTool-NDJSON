@@ -55,6 +55,9 @@ private slots:
     void onJsonApply();
     void onJsonExport();
     void onJsonImport();
+    void onRuleRead();
+    void onRuleApply();
+    void onRuleReset();
     void onAbout();
     void onAutoReadout();
     void onConnectionChanged(bool connected, const QString &port);
@@ -72,6 +75,8 @@ private:
     QWidget *buildReceiverPage();
     QWidget *buildRegMapPage();
     QWidget *buildJsonPage();
+    QWidget *buildRulePage();
+    void readRule();
     void regsToJson();
     bool applyJson(const QString &text, QString *err);
     bool ensureConnected();
@@ -140,6 +145,8 @@ private:
     QTableWidget *m_regTable;
     QPlainTextEdit *m_jsonEdit;
     QLabel *m_jsonStatus;
+    QSpinBox *m_b0min, *m_b0max, *m_b1min, *m_b1max, *m_idle, *m_minbits;
+    QLabel *m_ruleStatus;
     QPlainTextEdit *m_dataView;
     QTabWidget *m_tabs;
 };

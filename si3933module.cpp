@@ -25,6 +25,7 @@
 #include <QRadioButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <QTabWidget>
 #include <QTextStream>
 #include <QTimer>
@@ -120,6 +121,7 @@ void Si3933Module::buildUi()
     m_tabs->addTab(buildReceiverPage(), QString::fromUtf8("Receiver"));
     m_tabs->addTab(buildRegMapPage(), QString::fromUtf8("Register Map"));
     m_tabs->addTab(buildJsonPage(), QString::fromUtf8("JSON 配置"));
+    m_tabs->addTab(buildRulePage(), QString::fromUtf8("解码规则"));
 
     QWidget *dataPage = new QWidget(m_tabs);
     QVBoxLayout *dv = new QVBoxLayout(dataPage);
@@ -655,6 +657,109 @@ bool Si3933Module::applyJson(const QString &text, QString *err)
 }
 
 /* ==========================================================================
+ * 解码规则页：bit0 / bit1 高电平脉宽判决门限（get_rule / set_rule）
+ * 默认：bit0 30..80us, bit1 110..180us, idle>200us, minbits=5
+ * ========================================================================== */
+QWidget *Si3933Module::buildRulePage()
+{
+    QWidget *page = new QWidget(m_tabs);
+    QVBoxLayout *v = new QVBoxLayout(page);
+
+    QLabel *tip = new QLabel(QString::fromUtf8(
+        "下位机 DAT 引脚高电平脉宽判决规则：bit0 / bit1 的高电平取值范围（µs）。"
+        "连接串口后自动读取当前规则；「复原默认」恢复为 bit0 30..80µs、bit1 110..180µs、"
+        "idle>200µs、minbits=5。"), page);
+    tip->setWordWrap(true);
+    tip->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
+    v->addWidget(tip);
+
+    QGroupBox *box = new QGroupBox(QString::fromUtf8(" 高电平脉宽判决门限 (µs) "), page);
+    QGridLayout *g = new QGridLayout(box);
+    g->setVerticalSpacing(10);
+    g->setHorizontalSpacing(14);
+
+    auto mkSpin = [&](int def, int lo, int hi) -> QSpinBox* {
+        QSpinBox *s = new QSpinBox(box);
+        s->setRange(lo, hi);
+        s->setValue(def);
+        s->setSuffix(QString::fromUtf8(" µs"));
+        return s;
+    };
+    m_b0min   = mkSpin(30, 1, 100000);
+    m_b0max   = mkSpin(80, 1, 100000);
+    m_b1min   = mkSpin(110, 1, 100000);
+    m_b1max   = mkSpin(180, 1, 100000);
+    m_idle    = mkSpin(200, 1, 100000);
+    m_minbits = mkSpin(5, 1, 64);
+    m_minbits->setSuffix(QString::fromUtf8(" bit"));
+
+    g->addWidget(new QLabel(QString::fromUtf8("bit0 最小高电平"), box), 0, 0);
+    g->addWidget(m_b0min, 0, 1);
+    g->addWidget(new QLabel(QString::fromUtf8("bit0 最大高电平"), box), 0, 2);
+    g->addWidget(m_b0max, 0, 3);
+    g->addWidget(new QLabel(QString::fromUtf8("bit1 最小高电平"), box), 1, 0);
+    g->addWidget(m_b1min, 1, 1);
+    g->addWidget(new QLabel(QString::fromUtf8("bit1 最大高电平"), box), 1, 2);
+    g->addWidget(m_b1max, 1, 3);
+    g->addWidget(new QLabel(QString::fromUtf8("空闲判定 idle >"), box), 2, 0);
+    g->addWidget(m_idle, 2, 1);
+    g->addWidget(new QLabel(QString::fromUtf8("有效帧最少 bit 数"), box), 2, 2);
+    g->addWidget(m_minbits, 2, 3);
+    v->addWidget(box);
+
+    QHBoxLayout *btn = new QHBoxLayout();
+    QPushButton *readBtn  = new QPushButton(QString::fromUtf8("读取规则 (get_rule)"), page);
+    QPushButton *applyBtn = new QPushButton(QString::fromUtf8("下发规则 (set_rule)"), page);
+    QPushButton *resetBtn = new QPushButton(QString::fromUtf8("复原默认 (default)"), page);
+    resetBtn->setStyleSheet(QString("background-color:%1;color:#ffffff;font-weight:bold;padding:5px 14px;")
+                            .arg(DarkTheme::ACCENT));
+    btn->addWidget(readBtn);
+    btn->addWidget(applyBtn);
+    btn->addWidget(resetBtn);
+    btn->addStretch();
+    connect(readBtn,  &QPushButton::clicked, this, &Si3933Module::onRuleRead);
+    connect(applyBtn, &QPushButton::clicked, this, &Si3933Module::onRuleApply);
+    connect(resetBtn, &QPushButton::clicked, this, &Si3933Module::onRuleReset);
+    v->addLayout(btn);
+
+    m_ruleStatus = new QLabel(QString::fromUtf8("就绪"), page);
+    m_ruleStatus->setStyleSheet(QString("color:%1;").arg(DarkTheme::TEXT_DIM));
+    v->addWidget(m_ruleStatus);
+    v->addStretch();
+    return page;
+}
+
+void Si3933Module::readRule()
+{
+    if (!ensureConnected()) return;
+    QJsonObject req;
+    req.insert("cmd", "get_rule");
+    QJsonObject r = m_link->request(req, 1500);
+    if (!r.contains("ok")) {
+        m_ruleStatus->setText(QString::fromUtf8("[读取规则] 超时无应答"));
+        return;
+    }
+    if (!r.value("ok").toBool()) {
+        m_ruleStatus->setText(QString::fromUtf8("[读取规则] 失败"));
+        return;
+    }
+    auto setSpin = [](QSpinBox *s, int val) {
+        QSignalBlocker b(s);
+        s->setValue(val);
+    };
+    setSpin(m_b0min,   r.value("b0min").toInt());
+    setSpin(m_b0max,   r.value("b0max").toInt());
+    setSpin(m_b1min,   r.value("b1min").toInt());
+    setSpin(m_b1max,   r.value("b1max").toInt());
+    setSpin(m_idle,    r.value("idle").toInt());
+    setSpin(m_minbits, r.value("minbits").toInt());
+    m_ruleStatus->setText(QString::fromUtf8("[读取规则] OK · bit0=%1..%2µs bit1=%3..%4µs idle>%5µs minbits=%6")
+                          .arg(m_b0min->value()).arg(m_b0max->value())
+                          .arg(m_b1min->value()).arg(m_b1max->value())
+                          .arg(m_idle->value()).arg(m_minbits->value()));
+}
+
+/* ==========================================================================
  * 寄存器 <-> UI 同步
  * ========================================================================== */
 void Si3933Module::regsToUi()
@@ -980,13 +1085,56 @@ void Si3933Module::onReadoutRegs() { readAllRegs(); }
 
 void Si3933Module::onAutoReadout()
 {
-    if (m_link->isConnected()) readAllRegs();
+    if (m_link->isConnected()) { readAllRegs(); readRule(); }
 }
 
 void Si3933Module::onConnectionChanged(bool connected, const QString &port)
 {
     Q_UNUSED(port);
-    if (connected) readAllRegs();
+    if (connected) { readAllRegs(); readRule(); }
+}
+
+void Si3933Module::onRuleRead()
+{
+    readRule();
+}
+
+void Si3933Module::onRuleApply()
+{
+    if (!ensureConnected()) return;
+    QJsonObject req;
+    req.insert("cmd", "set_rule");
+    req.insert("b0min", m_b0min->value());
+    req.insert("b0max", m_b0max->value());
+    req.insert("b1min", m_b1min->value());
+    req.insert("b1max", m_b1max->value());
+    req.insert("idle", m_idle->value());
+    req.insert("minbits", m_minbits->value());
+    QJsonObject r = m_link->request(req, 1500);
+    if (!r.contains("ok")) {
+        m_ruleStatus->setText(QString::fromUtf8("[下发规则] 超时无应答"));
+        return;
+    }
+    if (!r.value("ok").toBool()) {
+        m_ruleStatus->setText(QString::fromUtf8("[下发规则] 失败: %1（需满足 0<b0min<=b0max<b1min<=b1max<idle，minbits>=1）")
+                              .arg(r.value("err").toString()));
+        return;
+    }
+    m_ruleStatus->setText(QString::fromUtf8("[下发规则] OK · bit0=%1..%2µs bit1=%3..%4µs idle>%5µs minbits=%6")
+                          .arg(r.value("b0min").toInt()).arg(r.value("b0max").toInt())
+                          .arg(r.value("b1min").toInt()).arg(r.value("b1max").toInt())
+                          .arg(r.value("idle").toInt()).arg(r.value("minbits").toInt()));
+}
+
+void Si3933Module::onRuleReset()
+{
+    if (!ensureConnected()) return;
+    QJsonObject req;
+    req.insert("cmd", "set_rule");
+    req.insert("default", 1);
+    QJsonObject r = m_link->request(req, 1500);
+    showResult(r, QString::fromUtf8("复原默认解码规则"));
+    if (r.value("ok").toBool()) readRule();
 }
 
 void Si3933Module::onStoreSettings()
