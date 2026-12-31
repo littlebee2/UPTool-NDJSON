@@ -816,6 +816,28 @@ void Si3933Module::storeAllRegs(const QByteArray &target)
         m_statusLabel->setText(QString::fromUtf8("[下发配置] 超时无应答，请检查串口/固件版本"));
         return;
     }
+    if (!r.value("ok").toBool() && r.value("err").toString() == QString::fromUtf8("cmd"))
+    {
+        /* 旧固件无 si3933_config：回退到逐寄存器 si3933_reg op=write 强制全量写 */
+        int ok = 0, fail = 0;
+        for (int i = 0; i < 23; ++i) {
+            if (si3933RegReadOnly(i)) continue;
+            QJsonObject w;
+            w.insert("cmd", "si3933_reg");
+            w.insert("op", "write");
+            w.insert("addr", i);
+            w.insert("val", (unsigned char)target[i]);
+            QJsonObject wr = m_link->request(w, 1500);
+            if (wr.value("ok").toBool()) {
+                m_regs[i] = (char)(wr.value("val").toInt() & 0xFF);
+                ok++;
+            } else fail++;
+        }
+        regsToUi();
+        m_statusLabel->setText(QString::fromUtf8("[下发配置] 兼容模式 OK %1 / 失败 %2（逐寄存器写）")
+                               .arg(ok).arg(fail));
+        return;
+    }
     if (!r.value("ok").toBool()) {
         m_statusLabel->setText(QString::fromUtf8("[下发配置] 失败: %1")
                                .arg(r.value("err").toString()));
